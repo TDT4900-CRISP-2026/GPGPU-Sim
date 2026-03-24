@@ -1,5 +1,5 @@
 // Copyright (c) 2009-2021, Tor M. Aamodt, Wilson W.L. Fung, George L. Yuan,
-// Ali Bakhoda, Andrew Turner, Ivan Sham, Vijay Kandiah, Nikos Hardavellas, 
+// Ali Bakhoda, Andrew Turner, Ivan Sham, Vijay Kandiah, Nikos Hardavellas,
 // Mahmoud Khairy, Junrui Pan, Timothy G. Rogers
 // The University of British Columbia, Northwestern University, Purdue University
 // All rights reserved.
@@ -12,7 +12,7 @@
 // 2. Redistributions in binary form must reproduce the above copyright notice,
 //    this list of conditions and the following disclaimer in the documentation
 //    and/or other materials provided with the distribution;
-// 3. Neither the names of The University of British Columbia, Northwestern 
+// 3. Neither the names of The University of British Columbia, Northwestern
 //    University nor the names of their contributors may be used to
 //    endorse or promote products derived from this software without specific
 //    prior written permission.
@@ -812,6 +812,7 @@ bool sort_kernel_info(kernel_info_t *d1, kernel_info_t *d2) {
 }
 
 void gpgpu_sim::launch(kernel_info_t *kinfo) {
+
   unsigned cta_size = kinfo->threads_per_cta();
   if (cta_size > m_shader_config->n_thread_per_shader) {
     printf(
@@ -1003,7 +1004,7 @@ kernel_info_t *gpgpu_sim::select_kernel(shader_core_ctx *core) {
   //     break;
   //   }
   // }
-  
+
   if (idx == (unsigned)-1) {
     return NULL;
   }
@@ -1494,7 +1495,7 @@ std::string gpgpu_sim::executed_kernel_info_string() {
 }
 
 std::string gpgpu_sim::executed_kernel_name() {
-  std::stringstream statout;  
+  std::stringstream statout;
   if( m_executed_kernel_names.size() == 1)
      statout << m_executed_kernel_names[0];
   else{
@@ -1603,29 +1604,37 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
 
   std::string kernel_info_str = executed_kernel_info_string();
   kernel_info_t *k = m_uid_to_kernel_info[kernel_id];
-  unsigned long long kernel_cycle =
-      k->end_cycle - k->start_cycle + k->m_launch_latency;
+  unsigned long long kernel_cycle = k->end_cycle - k->start_cycle + k->m_launch_latency;
 
   // fprintf(statfout, "%s", kernel_info_str.c_str());
-  printf("kernel_name = %s\n",
-         (k->get_name().substr(0, 64) + "-" + std::to_string(kernel_id)).c_str());
+  printf("kernel_name = %s\n", (k->get_name().substr(0, 64) + "-" + std::to_string(kernel_id)).c_str());
   printf("kernel_launch_uid = %d\n", kernel_id);
 
   printf("gpu_sim_cycle = %lld\n", kernel_cycle); //kernel specific
   printf("gpu_sim_insn = %lld\n", gpu_sim_insn_per_kernel[kernel_id]);  //kernel specific
-  printf("gpu_ipc = %12.4f\n", (float)gpu_sim_insn_per_kernel[kernel_id] / kernel_cycle);
+  printf("gpu_ipc = %12.4f\n", (float) gpu_sim_insn_per_kernel[kernel_id] / kernel_cycle);
+  printf("gpu_cpi = %12.4f\n", (float) kernel_cycle / gpu_sim_insn_per_kernel[kernel_id]);
   printf("gpu_tot_sim_cycle = %lld\n", gpu_tot_sim_cycle + gpu_sim_cycle);
   printf("gpu_tot_sim_insn = %lld\n", gpu_tot_sim_insn + gpu_sim_insn);
-  printf("gpu_tot_ipc = %12.4f\n", (float)(gpu_tot_sim_insn + gpu_sim_insn) /
-                                       (gpu_tot_sim_cycle + gpu_sim_cycle));
-  printf("gpu_tot_issued_cta = %lld\n",
-         gpu_tot_issued_cta + m_total_cta_launched);
+  printf("gpu_tot_ipc = %12.4f\n", (float) (gpu_tot_sim_insn + gpu_sim_insn) / (gpu_tot_sim_cycle + gpu_sim_cycle));
+  printf("gpu_tot_cpi = %12.4f\n", (float) (gpu_tot_sim_cycle + gpu_sim_cycle) / (gpu_tot_sim_insn + gpu_sim_insn));
+  printf("gpu_tot_issued_cta = %lld\n", gpu_tot_issued_cta + m_total_cta_launched);
   printf("gpu_occupancy = %.4f%% \n", gpu_occupancy.get_occ_fraction() * 100);
-  printf("gpu_tot_occupancy = %.4f%% \n",
-         (gpu_occupancy + gpu_tot_occupancy).get_occ_fraction() * 100);
+  printf("gpu_tot_occupancy = %.4f%% \n", (gpu_occupancy + gpu_tot_occupancy).get_occ_fraction() * 100);
 
-  fprintf(statfout, "max_total_param_size = %llu\n",
-          gpgpu_ctx->device_runtime->g_max_total_param_size);
+
+  printf("\n\n========= GCStack CPI Stack Metrics =========\n\n");
+  printf("gcstack_base = %12.4f\n",       (float) k->gcstack.base);
+  printf("gcstack_idle = %12.4f\n",       (float) k->gcstack.idle);
+  printf("gcstack_sync = %12.4f\n",       (float) k->gcstack.sync);
+  printf("gcstack_control = %12.4f\n",    (float) k->gcstack.control);
+  printf("gcstack_mem_data = %12.4f\n",   (float) k->gcstack.mem_data);
+  printf("gcstack_com_data = %12.4f\n",   (float) k->gcstack.com_data);
+  printf("gcstack_mem_struct = %12.4f\n", (float) k->gcstack.mem_struct);
+  printf("gcstack_com_struct = %12.4f\n", (float) k->gcstack.com_struct);
+  printf("\n\n=============================================\n\n");
+
+  fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);
 
   // performance counter for stalls due to congestion.
   printf("gpu_stall_dramfull = %d\n", gpu_stall_dramfull);
@@ -1634,11 +1643,8 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   // printf("partiton_reqs_in_parallel = %lld\n", partiton_reqs_in_parallel);
   // printf("partiton_reqs_in_parallel_total    = %lld\n",
   // partiton_reqs_in_parallel_total );
-  printf("partiton_level_parallism = %12.4f\n",
-         (float)partiton_reqs_in_parallel / kernel_cycle);
-  printf("partiton_level_parallism_total  = %12.4f\n",
-         (float)(partiton_reqs_in_parallel + partiton_reqs_in_parallel_total) /
-             (gpu_tot_sim_cycle + gpu_sim_cycle));
+  printf("partiton_level_parallism = %12.4f\n", (float)partiton_reqs_in_parallel / kernel_cycle);
+  printf("partiton_level_parallism_total  = %12.4f\n", (float)(partiton_reqs_in_parallel + partiton_reqs_in_parallel_total) / (gpu_tot_sim_cycle + gpu_sim_cycle));
   // printf("partiton_reqs_in_parallel_util = %lld\n",
   // partiton_reqs_in_parallel_util);
   // printf("partiton_reqs_in_parallel_util_total    = %lld\n",
@@ -1844,7 +1850,7 @@ void gpgpu_sim::update_stats_size(unsigned kernel_id) {
     aggregated_l1_stats.expand_cache_stats(kernel_id);
     aggregated_l2_stats.expand_cache_stats(kernel_id);
 
-    
+
     if (kernel_id + 1 > gpu_sim_insn_per_kernel.size()) {
       gpu_sim_insn_per_kernel.resize(
           gpu_sim_insn_per_kernel.size() + m_config.max_concurrent_kernel, 0);
@@ -2073,19 +2079,19 @@ bool shader_core_ctx::occupy_shader_resource_1block(kernel_info_t &k,
       }
     }
     if (k.is_graphic_kernel) {
-      
+
       if (m_occupied_graphics_threads + padded_cta_size > max_graphics_threads)
         return false;
 
       if (limited_shmem) {
         if (m_occupied_graphics_shmem + kernel_info->smem > max_graphcis_shmem)
           return false;
-      } 
+      }
 
       if (limited_reg) {
         if (m_occupied_graphics_regs + used_regs > max_graphics_regs)
           return false;
-      } 
+      }
 
       if (m_occupied_graphics_ctas + 1 > max_graphics_ctas)
         return false;
@@ -2102,7 +2108,7 @@ bool shader_core_ctx::occupy_shader_resource_1block(kernel_info_t &k,
         if (running_computes_shmem + kernel_info->smem >
             m_config->gpgpu_shmem_size - max_graphcis_shmem)
           return false;
-      } 
+      }
 
       unsigned running_computes_regs =
           m_occupied_regs - m_occupied_graphics_regs;
@@ -2110,7 +2116,7 @@ bool shader_core_ctx::occupy_shader_resource_1block(kernel_info_t &k,
         if (running_computes_regs + used_regs >
             m_config->gpgpu_shader_registers - max_graphics_regs)
           return false;
-      } 
+      }
 
       unsigned running_computes_ctas =
           m_occupied_ctas - m_occupied_graphics_ctas;
@@ -2127,7 +2133,7 @@ bool shader_core_ctx::occupy_shader_resource_1block(kernel_info_t &k,
   if (m_occupied_regs + used_regs > m_config->gpgpu_shader_registers)
     return false;
 
-  if (m_occupied_ctas + 1 > m_config->max_cta_per_core) 
+  if (m_occupied_ctas + 1 > m_config->max_cta_per_core)
     return false;
 
   if (occupy) {

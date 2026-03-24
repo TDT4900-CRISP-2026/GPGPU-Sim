@@ -1,4 +1,4 @@
-// Copyright (c) 2009-2021, Tor M. Aamodt, Inderpreet Singh, Vijay Kandiah, Nikos Hardavellas, 
+// Copyright (c) 2009-2021, Tor M. Aamodt, Inderpreet Singh, Vijay Kandiah, Nikos Hardavellas,
 // Mahmoud Khairy, Junrui Pan, Timothy G. Rogers
 // The University of British Columbia, Northwestern University, Purdue University
 // All rights reserved.
@@ -11,7 +11,7 @@
 // 2. Redistributions in binary form must reproduce the above copyright notice,
 //    this list of conditions and the following disclaimer in the documentation
 //    and/or other materials provided with the distribution;
-// 3. Neither the names of The University of British Columbia, Northwestern 
+// 3. Neither the names of The University of British Columbia, Northwestern
 //    University nor the names of their contributors may be used to
 //    endorse or promote products derived from this software without specific
 //    prior written permission.
@@ -30,6 +30,10 @@
 
 #ifndef ABSTRACT_HARDWARE_MODEL_INCLUDED
 #define ABSTRACT_HARDWARE_MODEL_INCLUDED
+
+#if defined(__DEV__)
+#include "dev.h"
+#endif
 
 // Forward declarations
 class gpgpu_sim;
@@ -222,6 +226,7 @@ struct CUstream_st;
 extern std::map<void *, void **> pinned_memory;
 extern std::map<void *, size_t> pinned_memory_size;
 
+#include "gcstack.h"
 class kernel_info_t {
  public:
   //   kernel_info_t()
@@ -376,6 +381,11 @@ class kernel_info_t {
                                  // counted in the gpu_cycle
   bool is_graphic_kernel;
   unsigned prerequisite_kernel;
+
+ public:
+  gcstack_global gcstack;
+  gcstack_local_issue gcstack_issue;
+  gcstack_local_execute gcstack_execute;
 };
 
 class core_config {
@@ -507,7 +517,9 @@ const unsigned long long STATIC_ALLOC_LIMIT =
 
 #if !defined(__CUDA_RUNTIME_API_H__)
 
+#if !defined(__DEV__)
 #include "builtin_types.h"
+#endif
 
 struct cudaArray {
   void *devPtr;
@@ -983,15 +995,15 @@ class inst_t {
   }
 
   bool is_fp() const { return ((sp_op == FP__OP));}    //VIJAY
-  bool is_fpdiv() const { return ((sp_op == FP_DIV_OP));} 
-  bool is_fpmul() const { return ((sp_op == FP_MUL_OP));} 
-  bool is_dp() const { return ((sp_op == DP___OP));}    
-  bool is_dpdiv() const { return ((sp_op == DP_DIV_OP));} 
+  bool is_fpdiv() const { return ((sp_op == FP_DIV_OP));}
+  bool is_fpmul() const { return ((sp_op == FP_MUL_OP));}
+  bool is_dp() const { return ((sp_op == DP___OP));}
+  bool is_dpdiv() const { return ((sp_op == DP_DIV_OP));}
   bool is_dpmul() const { return ((sp_op == DP_MUL_OP));}
-  bool is_imul() const { return ((sp_op == INT_MUL_OP));} 
-  bool is_imul24() const { return ((sp_op == INT_MUL24_OP));} 
-  bool is_imul32() const { return ((sp_op == INT_MUL32_OP));} 
-  bool is_idiv() const { return ((sp_op == INT_DIV_OP));}   
+  bool is_imul() const { return ((sp_op == INT_MUL_OP));}
+  bool is_imul24() const { return ((sp_op == INT_MUL24_OP));}
+  bool is_imul32() const { return ((sp_op == INT_MUL32_OP));}
+  bool is_idiv() const { return ((sp_op == INT_DIV_OP));}
   bool is_sfu() const {return ((sp_op == FP_SQRT_OP) || (sp_op == FP_LG_OP)  || (sp_op == FP_SIN_OP)  || (sp_op == FP_EXP_OP) || (sp_op == TENSOR__OP));}
   bool is_alu() const {return (sp_op == INT__OP);}
   bool is_tex() const { return (mem_op == TEX);}

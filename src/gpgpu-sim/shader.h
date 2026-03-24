@@ -1,5 +1,5 @@
 // Copyright (c) 2009-2021, Tor M. Aamodt, Wilson W.L. Fung, Andrew Turner,
-// Ali Bakhoda, Vijay Kandiah, Nikos Hardavellas, 
+// Ali Bakhoda, Vijay Kandiah, Nikos Hardavellas,
 // Mahmoud Khairy, Junrui Pan, Timothy G. Rogers
 // The University of British Columbia, Northwestern University, Purdue University
 // All rights reserved.
@@ -12,7 +12,7 @@
 // 2. Redistributions in binary form must reproduce the above copyright notice,
 //    this list of conditions and the following disclaimer in the documentation
 //    and/or other materials provided with the distribution;
-// 3. Neither the names of The University of British Columbia, Northwestern 
+// 3. Neither the names of The University of British Columbia, Northwestern
 //    University nor the names of their contributors may be used to
 //    endorse or promote products derived from this software without specific
 //    prior written permission.
@@ -56,6 +56,7 @@
 #include "stack.h"
 #include "stats.h"
 #include "traffic_breakdown.h"
+
 
 #define NO_OP_FLAG 0xFF
 
@@ -1130,6 +1131,10 @@ class simd_function_unit {
   }
   const char *get_name() { return m_name.c_str(); }
   unsigned get_latency() { return m_dispatch_reg->latency; }
+  bool is_busy(unsigned latency) {
+    bool available = m_dispatch_reg->empty() && !occupied.test(latency);
+    return !available;
+  }
 
  protected:
   std::string m_name;
@@ -1840,7 +1845,7 @@ class shader_core_stats : public shader_core_stats_pod {
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_loadqueued_insn =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
-    m_num_tex_inst = 
+    m_num_tex_inst =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_INTdecoded_insn =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
@@ -1860,35 +1865,35 @@ class shader_core_stats : public shader_core_stats_pod {
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_fpdiv_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_dp_acesses = 
+    m_num_dp_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
-    m_num_dpmul_acesses = 
+    m_num_dpmul_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
-    m_num_dpdiv_acesses = 
+    m_num_dpdiv_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
     m_num_sp_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_sfu_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_tensor_core_acesses = 
+    m_num_tensor_core_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_const_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_tex_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_sqrt_acesses = 
+    m_num_sqrt_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
-    m_num_log_acesses = 
+    m_num_log_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
-    m_num_sin_acesses = 
+    m_num_sin_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
-    m_num_exp_acesses = 
+    m_num_exp_acesses =
         (double*) calloc(config->num_shader(),sizeof(double));
     m_num_mem_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_sp_committed =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
-    m_num_tlb_hits = 
+    m_num_tlb_hits =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_tlb_accesses =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
@@ -1918,7 +1923,7 @@ class shader_core_stats : public shader_core_stats_pod {
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_non_rf_operands =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
-    m_n_diverge = 
+    m_n_diverge =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     shader_cycle_distro =
         (unsigned *)calloc(config->warp_size + 3, sizeof(unsigned));
@@ -2031,6 +2036,9 @@ class shader_core_stats : public shader_core_stats_pod {
   friend class scheduler_unit;
   friend class TwoLevelScheduler;
   friend class LooseRoundRobbinScheduler;
+
+ public:
+  std::size_t n_schedulers;
 };
 
 class memory_config;
@@ -2091,8 +2099,7 @@ class shader_core_ctx : public core_t {
     assert(k);
     m_kernel = k;
     //        k->inc_running();
-    printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid,
-           m_kernel->get_uid(), m_kernel->name().c_str());
+    printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
   PowerscalingCoefficients *scaling_coeffs;
   // accessors
@@ -2187,12 +2194,12 @@ class shader_core_ctx : public core_t {
       m_stats->m_num_imul24_acesses[m_sid]=m_stats->m_num_imul24_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid]+=active_count;
-    m_stats->m_active_exu_warps[m_sid]++;    
+    m_stats->m_active_exu_warps[m_sid]++;
    }
    void incimul32_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_imul32_acesses[m_sid]=m_stats->m_num_imul32_acesses[m_sid]+(double)active_count*latency
-         + inactive_lanes_accesses_sfu(active_count, latency);          
+         + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_imul32_acesses[m_sid]=m_stats->m_num_imul32_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2202,12 +2209,12 @@ class shader_core_ctx : public core_t {
    void incidiv_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_idiv_acesses[m_sid]=m_stats->m_num_idiv_acesses[m_sid]+(double)active_count*latency
-         + inactive_lanes_accesses_sfu(active_count, latency); 
+         + inactive_lanes_accesses_sfu(active_count, latency);
     }else {
       m_stats->m_num_idiv_acesses[m_sid]=m_stats->m_num_idiv_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid]+=active_count;
-    m_stats->m_active_exu_warps[m_sid]++;    
+    m_stats->m_active_exu_warps[m_sid]++;
   }
    void incfpalu_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
@@ -2217,7 +2224,7 @@ class shader_core_ctx : public core_t {
     m_stats->m_num_fp_acesses[m_sid]=m_stats->m_num_fp_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid]+=active_count;
-    m_stats->m_active_exu_warps[m_sid]++;     
+    m_stats->m_active_exu_warps[m_sid]++;
   }
    void incfpmul_stat(unsigned active_count,double latency) {
               // printf("FP MUL stat increament\n");
@@ -2233,7 +2240,7 @@ class shader_core_ctx : public core_t {
    void incfpdiv_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_fpdiv_acesses[m_sid]=m_stats->m_num_fpdiv_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else {
       m_stats->m_num_fpdiv_acesses[m_sid]=m_stats->m_num_fpdiv_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2248,7 +2255,7 @@ class shader_core_ctx : public core_t {
     m_stats->m_num_dp_acesses[m_sid]=m_stats->m_num_dp_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid]+=active_count;
-    m_stats->m_active_exu_warps[m_sid]++; 
+    m_stats->m_active_exu_warps[m_sid]++;
    }
    void incdpmul_stat(unsigned active_count,double latency) {
               // printf("FP MUL stat increament\n");
@@ -2264,7 +2271,7 @@ class shader_core_ctx : public core_t {
    void incdpdiv_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_dpdiv_acesses[m_sid]=m_stats->m_num_dpdiv_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else {
       m_stats->m_num_dpdiv_acesses[m_sid]=m_stats->m_num_dpdiv_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2275,7 +2282,7 @@ class shader_core_ctx : public core_t {
    void incsqrt_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_sqrt_acesses[m_sid]=m_stats->m_num_sqrt_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_sqrt_acesses[m_sid]=m_stats->m_num_sqrt_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2286,7 +2293,7 @@ class shader_core_ctx : public core_t {
    void inclog_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_log_acesses[m_sid]=m_stats->m_num_log_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_log_acesses[m_sid]=m_stats->m_num_log_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2297,7 +2304,7 @@ class shader_core_ctx : public core_t {
    void incexp_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_exp_acesses[m_sid]=m_stats->m_num_exp_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_exp_acesses[m_sid]=m_stats->m_num_exp_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2308,7 +2315,7 @@ class shader_core_ctx : public core_t {
    void incsin_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_sin_acesses[m_sid]=m_stats->m_num_sin_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_sin_acesses[m_sid]=m_stats->m_num_sin_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2320,7 +2327,7 @@ class shader_core_ctx : public core_t {
    void inctensor_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_tensor_core_acesses[m_sid]=m_stats->m_num_tensor_core_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_tensor_core_acesses[m_sid]=m_stats->m_num_tensor_core_acesses[m_sid]+(double)active_count*latency;
     }
@@ -2331,7 +2338,7 @@ class shader_core_ctx : public core_t {
   void inctex_stat(unsigned active_count,double latency) {
     if(m_config->gpgpu_clock_gated_lanes==false){
       m_stats->m_num_tex_acesses[m_sid]=m_stats->m_num_tex_acesses[m_sid]+(double)active_count*latency
-        + inactive_lanes_accesses_sfu(active_count, latency); 
+        + inactive_lanes_accesses_sfu(active_count, latency);
     }else{
       m_stats->m_num_tex_acesses[m_sid]=m_stats->m_num_tex_acesses[m_sid]+(double)active_count*latency;
     }

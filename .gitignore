@@ -60,3 +60,14 @@ debug_tools/WatchYourStep/ptxjitplus/*.ptx
 # Accel-sim packages used for regressions
 accel-sim-framework/
 gpu-app-collection/
+
+setup
+
+# OS/IDE specific files
+.idea/
+.vscode/
+.DS_Store
+__pycache__/
+**/.DS_Store
+
+.clangd
