@@ -57,6 +57,7 @@
 #include "stack.h"
 #include "stats.h"
 #include "traffic_breakdown.h"
+#include "gcstack.h"
 
 #define NO_OP_FLAG 0xFF
 
@@ -2020,6 +2021,11 @@ class shader_core_stats : public shader_core_stats_pod {
   friend class scheduler_unit;
   friend class TwoLevelScheduler;
   friend class LooseRoundRobbinScheduler;
+
+ public:
+  gcstack_global gcstack;
+  gcstack_local_issue gcstack_issue;
+  gcstack_local_execute gcstack_execute
 };
 
 class memory_config;
