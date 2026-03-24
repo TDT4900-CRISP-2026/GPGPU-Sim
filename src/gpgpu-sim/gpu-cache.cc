@@ -176,8 +176,8 @@ tag_array::~tag_array() {
 }
 
 tag_array::tag_array(cache_config &config, int core_id, int type_id,
-                     cache_block_t **new_lines)
-    : m_config(config), m_lines(new_lines) {
+                     cache_block_t **new_lines, gpgpu_sim *gpu)
+    : m_config(config), m_lines(new_lines), m_gpu(gpu) {
   init(core_id, type_id);
 }
 
@@ -185,7 +185,7 @@ void tag_array::update_cache_parameters(cache_config &config) {
   m_config = config;
 }
 
-tag_array::tag_array(cache_config &config, int core_id, int type_id)
+tag_array::tag_array(cache_config &config, int core_id, int type_id, gpgpu_sim *gpu)
     : m_config(config) {
   // assert( m_config.m_write_policy == READ_ONLY ); Old assert
   unsigned cache_lines_num = config.get_max_num_lines();
@@ -198,8 +198,11 @@ tag_array::tag_array(cache_config &config, int core_id, int type_id)
       m_lines[i] = new sector_cache_block();
   } else
     assert(0);
-
+  m_cache_breakdown.resize(4,0);
   init(core_id, type_id);
+  m_gpu = gpu;
+  utility_counter_gr.resize(config.get_assoc(), 0);
+  utility_counter_cp.resize(config.get_assoc(), 0);
 }
 
 void tag_array::init(int core_id, int type_id) {
@@ -238,24 +241,79 @@ void tag_array::remove_pending_line(mem_fetch *mf) {
 
 enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
                                            mem_fetch *mf, bool is_write,
-                                           bool probe_mode) const {
+                                           bool probe_mode) {
   mem_access_sector_mask_t mask = mf->get_access_sector_mask();
-  return probe(addr, idx, mask, is_write, probe_mode, mf);
+  bool is_graphics = mf->is_graphics();
+  return probe(addr, idx, mask, is_write, is_graphics, probe_mode, mf);
 }
 
 enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
                                            mem_access_sector_mask_t mask,
-                                           bool is_write, bool probe_mode,
-                                           mem_fetch *mf) const {
+                                           bool is_write, bool is_graphics, bool probe_mode,
+                                           mem_fetch *mf) {
   // assert( m_config.m_write_policy == READ_ONLY );
   unsigned set_index = m_config.set_index(addr);
   new_addr_type tag = m_config.tag(addr);
 
   unsigned invalid_line = (unsigned)-1;
   unsigned valid_line = (unsigned)-1;
+  unsigned valid_vertex = (unsigned)-1;
   unsigned long long valid_timestamp = (unsigned)-1;
+  std::map<unsigned, unsigned long long> valid_timestamps;
 
   bool all_reserved = true;
+  unsigned tex_lines = 0;
+  unsigned vertex_lines = 0;
+  unsigned valid = 0;
+  for (unsigned way = 0; way < m_config.m_assoc; way++) {
+    unsigned index = set_index * m_config.m_assoc + way;
+    cache_block_t *line = m_lines[index];
+    if (line->is_valid_line()) {
+      valid++;
+      if (line->is_graphics()) {
+        if (line->is_tex()) {
+          tex_lines++;
+        } else {
+          vertex_lines++;
+        }
+      }
+    }
+
+    if (line->is_valid_line()) {
+      valid_timestamps[way] = line->get_last_access_time();
+    } else {
+      valid_timestamps[way] = 0;
+    }
+  }
+
+  // sort map
+  std::vector<std::pair<unsigned, unsigned long long>> sorted_timestamps;
+  for (auto &it : valid_timestamps) {
+    sorted_timestamps.push_back(it);
+  }
+  std::sort(sorted_timestamps.begin(), sorted_timestamps.end(),
+            [](const std::pair<unsigned, unsigned long long> &a,
+               const std::pair<unsigned, unsigned long long> &b) {
+              return a.second > b.second;
+              // return a.second < b.second;
+            });
+
+  unsigned compute = valid - tex_lines - vertex_lines;
+  unsigned graphics_percent = (unsigned)(100 * tex_lines / m_config.m_assoc);
+  unsigned compute_percent = (unsigned)(100 * compute / m_config.m_assoc);
+  unsigned graphics_ratio = m_config.m_graphics_percent;
+  // if (m_config.m_graphics_percent != 0) {
+  //   if (m_gpu->all_compute_done || !m_gpu->start_compute || graphics_ratio > 100) {
+  //     // if computes are all done
+  //     // if compute is not started
+  //     graphics_ratio = 100;
+  //   } else if (m_gpu->all_graphics_done) {
+  //     // if graphics are all done
+  //     graphics_ratio = 0;
+  //   }
+  // }
+  unsigned compute_ratio = 100 - graphics_ratio;
+  // unsigned graphics_percent = 0;
   // check for hit or pending hit
   for (unsigned way = 0; way < m_config.m_assoc; way++) {
     unsigned index = set_index * m_config.m_assoc + way;
@@ -266,10 +324,35 @@ enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
         return HIT_RESERVED;
       } else if (line->get_status(mask) == VALID) {
         idx = index;
-        return HIT;
+        if (m_gpu->get_config().gpgpu_utility) {
+        for (unsigned i = 0; i < sorted_timestamps.size(); i++) {
+          if (sorted_timestamps[i].first == way) {
+            if (is_graphics) {
+              utility_counter_gr[i]++;
+            } else {
+              utility_counter_cp[i]++;
+            }
+            return HIT;
+          }
+        }
+        assert(0);
+        } else {
+          return HIT;
+        }
       } else if (line->get_status(mask) == MODIFIED) {
         if ((!is_write && line->is_readable(mask)) || is_write) {
           idx = index;
+          // for (unsigned i = 0; i < sorted_timestamps.size(); i++) {
+          //   if (sorted_timestamps[i].first == way) {
+          //     if (is_graphics) {
+          //       utility_counter_gr[i]++;
+          //     } else {
+          //       utility_counter_cp[i]++;
+          //     }
+          //     return HIT;
+          //   }
+          // }
+          // assert(0);
           return HIT;
         } else {
           idx = index;
@@ -289,12 +372,36 @@ enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
       float dirty_line_percentage =
           ((float)m_dirty / (m_config.m_nset * m_config.m_assoc)) * 100;
       // If the cacheline is from a load op (not modified),
+      unsigned dirty_line_percentage =
+          100 * m_dirty / (m_config.m_nset * m_config.m_assoc);
+      // If the cacheline is from a load op (not modified),
       // or the total dirty cacheline is above a specific value,
       // Then this cacheline is eligible to be considered for replacement
       // candidate i.e. Only evict clean cachelines until total dirty cachelines
       // reach the limit.
-      if (!line->is_modified_line() ||
-          dirty_line_percentage >= m_config.m_wr_percent) {
+
+      // initially, alow grpahics and compute to evict each other
+      bool eligible = true;
+      if (m_config.m_graphics_percent != 0 && line->is_valid_line() && m_gpu->l2_utility_ratio != -1 && !(m_gpu->all_compute_done || !m_gpu->start_compute) && m_gpu->get_config().gpgpu_utility) {
+        assert(graphics_ratio <= 100);
+        assert(m_gpu->l2_utility_ratio != 0 && m_gpu->l2_utility_ratio != 16);
+        /*if (!line->is_tex() && line->is_graphics() && line->is_valid_line()) {
+          // whatever it is, never evict vertices
+          // eligible = false;
+        } else */if (is_graphics && (vertex_lines + tex_lines) > m_gpu->l2_utility_ratio) {
+          // if graphics, only evict graphics
+          eligible = line->is_graphics();
+        } else if (!is_graphics && compute > (m_config.m_assoc - m_gpu->l2_utility_ratio)) {
+          // if compute, only evict compute
+          assert(!mf->is_graphics());
+          eligible = !line->is_graphics();
+        }
+      }
+
+      // if ((!line->is_modified_line() ||
+      //     dirty_line_percentage >= m_config.m_wr_percent) || eligible) {
+      // eligible = true;
+      if (eligible) {
         all_reserved = false;
         if (line->is_invalid_line()) {
           invalid_line = index;
@@ -302,8 +409,13 @@ enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
           // valid line : keep track of most appropriate replacement candidate
           if (m_config.m_replacement_policy == LRU) {
             if (line->get_last_access_time() < valid_timestamp) {
-              valid_timestamp = line->get_last_access_time();
-              valid_line = index;
+              // if (!line->is_tex() && line->is_graphics()) {
+                // valid_timestamp = line->get_last_access_time();
+                // valid_vertex = index;
+              // } else {
+                valid_timestamp = line->get_last_access_time();
+                valid_line = index;
+              // }
             }
           } else if (m_config.m_replacement_policy == FIFO) {
             if (line->get_alloc_time() < valid_timestamp) {
@@ -325,8 +437,12 @@ enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
     idx = invalid_line;
   } else if (valid_line != (unsigned)-1) {
     idx = valid_line;
+  } else if (valid_vertex != (unsigned)-1) {
+    // allow tex to replace vertex as last option
+    assert(0);
+    idx = valid_vertex;
   } else
-    abort();  // if an unreserved block exists, it is either invalid or
+    assert(0);  // if an unreserved block exists, it is either invalid or
               // replaceable
 
   return MISS;
@@ -348,7 +464,9 @@ enum cache_request_status tag_array::access(new_addr_type addr, unsigned time,
   m_access++;
   is_used = true;
   shader_cache_access_log(m_core_id, m_type_id, 0);  // log accesses to cache
-  enum cache_request_status status = probe(addr, idx, mf, mf->is_write());
+  bool is_graphics = mf->is_graphics();
+  bool is_tex = mf->get_inst().is_tex();
+  enum cache_request_status status = probe(addr, idx, mf, mf->is_write(), is_graphics);
   switch (status) {
     case HIT_RESERVED:
       m_pending_hit++;
@@ -368,8 +486,28 @@ enum cache_request_status tag_array::access(new_addr_type addr, unsigned time,
                            m_lines[idx]->get_dirty_sector_mask());
           m_dirty--;
         }
+        if (m_lines[idx]->is_valid_line()) {
+          if (m_lines[idx]->is_graphics()) {
+            if (m_lines[idx]->is_tex()) {
+              m_cache_breakdown[0]--;
+            } else {
+              m_cache_breakdown[1]--;
+            }
+          } else {
+            m_cache_breakdown[2]--;
+          }
+        }
         m_lines[idx]->allocate(m_config.tag(addr), m_config.block_addr(addr),
-                               time, mf->get_access_sector_mask());
+                               time, mf->get_access_sector_mask(), is_graphics, is_tex);
+        if (m_lines[idx]->is_graphics()) {
+          if (m_lines[idx]->is_tex()) {
+            m_cache_breakdown[0]++;
+          } else {
+            m_cache_breakdown[1]++;
+          }
+        } else {
+          m_cache_breakdown[2]++;
+        }
       }
       break;
     case SECTOR_MISS:
@@ -400,28 +538,48 @@ enum cache_request_status tag_array::access(new_addr_type addr, unsigned time,
 }
 
 void tag_array::fill(new_addr_type addr, unsigned time, mem_fetch *mf,
-                     bool is_write) {
+                     bool is_write, bool is_graphics, bool is_tex) {
   fill(addr, time, mf->get_access_sector_mask(), mf->get_access_byte_mask(),
-       is_write);
+       is_write, is_graphics, is_tex);
 }
 
 void tag_array::fill(new_addr_type addr, unsigned time,
                      mem_access_sector_mask_t mask,
-                     mem_access_byte_mask_t byte_mask, bool is_write) {
+                     mem_access_byte_mask_t byte_mask, bool is_write, bool is_graphics, bool is_tex) {
   // assert( m_config.m_alloc_policy == ON_FILL );
   unsigned idx;
-  enum cache_request_status status = probe(addr, idx, mask, is_write);
-
+  enum cache_request_status status = probe(addr, idx, mask, is_write, is_graphics);
   if (status == RESERVATION_FAIL) {
+    // do nothing
     return;
   }
-
   bool before = m_lines[idx]->is_modified_line();
   // assert(status==MISS||status==SECTOR_MISS); // MSHR should have prevented
   // redundant memory request
   if (status == MISS) {
+    if (m_lines[idx]->is_valid_line()) {
+      if (m_lines[idx]->is_graphics()) {
+        if (m_lines[idx]->is_tex()) {
+          m_cache_breakdown[0]--;
+        } else {
+          m_cache_breakdown[1]--;
+        }
+      } else {
+        m_cache_breakdown[2]--;
+      }
+    }
     m_lines[idx]->allocate(m_config.tag(addr), m_config.block_addr(addr), time,
-                           mask);
+                           mask, is_graphics, is_tex);
+    if (m_lines[idx]->is_graphics()) {
+      if (m_lines[idx]->is_tex()) {
+        m_cache_breakdown[0]++;
+      } else {
+        m_cache_breakdown[1]++;
+      }
+    } else {
+      m_cache_breakdown[2]++;
+    }
+    // m_lines[idx]->set_graphics(is_graphics);
   } else if (status == SECTOR_MISS) {
     assert(m_config.m_cache_type == SECTOR);
     ((sector_cache_block *)m_lines[idx])->allocate_sector(time, mask);
@@ -431,6 +589,18 @@ void tag_array::fill(new_addr_type addr, unsigned time,
   }
   before = m_lines[idx]->is_modified_line();
   m_lines[idx]->fill(time, mask, byte_mask);
+  // unsigned tex_lines = 0;
+  // for (unsigned set = 0; set < m_config.m_nset; set++) {
+  //   for (unsigned way = 0; way < m_config.m_assoc; way++) {
+  //     unsigned index = set * m_config.m_assoc + way;
+  //     cache_block_t *line = m_lines[index];
+  //     if (line->is_graphics()) {
+  //       tex_lines++;
+  //     }
+  //   }
+  // }
+  // printf("graphics lines: %d\n", tex_lines);
+
   if (m_lines[idx]->is_modified_line() && !before) {
     m_dirty++;
   }
@@ -441,6 +611,21 @@ void tag_array::fill(unsigned index, unsigned time, mem_fetch *mf) {
   bool before = m_lines[index]->is_modified_line();
   m_lines[index]->fill(time, mf->get_access_sector_mask(),
                        mf->get_access_byte_mask());
+  // bool is_graphics = mf->mf->is_graphics();
+  // m_lines[index]->set_graphics(is_graphics);
+
+  // unsigned tex_lines = 0;
+  // for (unsigned set = 0; set < m_config.m_nset; set++) {
+  //   for (unsigned way = 0; way < m_config.m_assoc; way++) {
+  //     unsigned index = set * m_config.m_assoc + way;
+  //     cache_block_t *line = m_lines[index];
+  //     if (line->is_graphics()) {
+  //       tex_lines++;
+  //     }
+  //   }
+  // }
+  // printf("graphics lines: %d\n", tex_lines);
+
   if (m_lines[index]->is_modified_line() && !before) {
     m_dirty++;
   }
@@ -459,6 +644,8 @@ void tag_array::flush() {
 
   m_dirty = 0;
   is_used = false;
+  m_cache_breakdown.clear();
+  m_cache_breakdown.resize(4, 0);
 }
 
 void tag_array::invalidate() {
@@ -470,6 +657,36 @@ void tag_array::invalidate() {
 
   m_dirty = 0;
   is_used = false;
+  m_cache_breakdown.clear();
+  m_cache_breakdown.resize(4, 0);
+}
+
+void tag_array::invalidate_range(new_addr_type addr, unsigned size) {
+  if (!is_used) return;
+
+  assert(size == 32);
+  unsigned sector = addr % 128 / 32;
+  unsigned set_index = m_config.set_index(addr + 32);
+  new_addr_type tag = m_config.tag(addr);
+  for (unsigned way = 0; way < m_config.m_assoc; way++) {
+    unsigned index = set_index * m_config.m_assoc + way;
+    cache_block_t *line = m_lines[index];
+    if (line->m_tag == tag) {
+      if (line->is_valid_line()) {
+        if (line->is_graphics()) {
+          if (line->is_tex()) {
+            m_cache_breakdown[0]--;
+          } else {
+            m_cache_breakdown[1]--;
+          }
+        } else {
+          m_cache_breakdown[2]--;
+        }
+      }
+      line->set_status(INVALID, mem_access_sector_mask_t().set(sector));
+      break;
+    }
+  }
 }
 
 float tag_array::windowed_miss_rate() const {
@@ -634,6 +851,19 @@ void mshr_table::display(FILE *fp) const {
 /***************************************************************** Caches
  * *****************************************************************/
 cache_stats::cache_stats() {
+  m_stats.resize(kernel_inc_count);
+  m_stats_pw.resize(kernel_inc_count);
+  m_fail_stats.resize(kernel_inc_count);
+  for (unsigned i = 0; i < kernel_inc_count; i++) {
+    m_stats[i].resize(NUM_MEM_ACCESS_TYPE);
+    m_stats_pw[i].resize(NUM_MEM_ACCESS_TYPE);
+    m_fail_stats[i].resize(NUM_MEM_ACCESS_TYPE);
+    for (unsigned j = 0; j < NUM_MEM_ACCESS_TYPE; ++j) {
+      m_stats[i][j].resize(NUM_CACHE_REQUEST_STATUS, 0);
+      m_stats_pw[i][j].resize(NUM_CACHE_REQUEST_STATUS, 0);
+      m_fail_stats[i][j].resize(NUM_CACHE_RESERVATION_FAIL_STATUS, 0);
+    }
+  }
   m_cache_port_available_cycles = 0;
   m_cache_data_port_busy_cycles = 0;
   m_cache_fill_port_busy_cycles = 0;
@@ -643,10 +873,11 @@ void cache_stats::clear() {
   ///
   /// Zero out all current cache statistics
   ///
-  m_stats.clear();
-  m_stats_pw.clear();
-  m_fail_stats.clear();
-
+  for (unsigned i = 0; i < NUM_MEM_ACCESS_TYPE; ++i) {
+    std::fill(m_stats[i].begin(), m_stats[i].end(), 0);
+    std::fill(m_stats_pw[i].begin(), m_stats_pw[i].end(), 0);
+    std::fill(m_fail_stats[i].begin(), m_fail_stats[i].end(), 0);
+  }
   m_cache_port_available_cycles = 0;
   m_cache_data_port_busy_cycles = 0;
   m_cache_fill_port_busy_cycles = 0;
@@ -656,67 +887,35 @@ void cache_stats::clear_pw() {
   ///
   /// Zero out per-window cache statistics
   ///
-  m_stats_pw.clear();
+  for (unsigned i = 0; i < NUM_MEM_ACCESS_TYPE; ++i) {
+    std::fill(m_stats_pw[i].begin(), m_stats_pw[i].end(), 0);
+  }
 }
 
-void cache_stats::inc_stats(int access_type, int access_outcome,
-                            unsigned long long streamID) {
+void cache_stats::inc_stats(int access_type, int access_outcome) {
   ///
   /// Increment the stat corresponding to (access_type, access_outcome) by 1.
   ///
   if (!check_valid(access_type, access_outcome))
     assert(0 && "Unknown cache access type or access outcome");
 
-  if (m_stats.find(streamID) == m_stats.end()) {
-    std::vector<std::vector<unsigned long long>> new_val;
-    new_val.resize(NUM_MEM_ACCESS_TYPE);
-    for (unsigned j = 0; j < NUM_MEM_ACCESS_TYPE; ++j) {
-      new_val[j].resize(NUM_CACHE_REQUEST_STATUS, 0);
-    }
-    m_stats.insert(std::pair<unsigned long long,
-                             std::vector<std::vector<unsigned long long>>>(
-        streamID, new_val));
-  }
-  m_stats.at(streamID)[access_type][access_outcome]++;
+  m_stats[access_type][access_outcome]++;
 }
 
-void cache_stats::inc_stats_pw(int access_type, int access_outcome,
-                               unsigned long long streamID) {
+void cache_stats::inc_stats_pw(int access_type, int access_outcome) {
   ///
   /// Increment the corresponding per-window cache stat
   ///
   if (!check_valid(access_type, access_outcome))
     assert(0 && "Unknown cache access type or access outcome");
-
-  if (m_stats_pw.find(streamID) == m_stats_pw.end()) {
-    std::vector<std::vector<unsigned long long>> new_val;
-    new_val.resize(NUM_MEM_ACCESS_TYPE);
-    for (unsigned j = 0; j < NUM_MEM_ACCESS_TYPE; ++j) {
-      new_val[j].resize(NUM_CACHE_REQUEST_STATUS, 0);
-    }
-    m_stats_pw.insert(std::pair<unsigned long long,
-                                std::vector<std::vector<unsigned long long>>>(
-        streamID, new_val));
-  }
-  m_stats_pw.at(streamID)[access_type][access_outcome]++;
+  m_stats_pw[access_type][access_outcome]++;
 }
 
-void cache_stats::inc_fail_stats(int access_type, int fail_outcome,
-                                 unsigned long long streamID) {
+void cache_stats::inc_fail_stats(int access_type, int fail_outcome) {
   if (!check_fail_valid(access_type, fail_outcome))
     assert(0 && "Unknown cache access type or access fail");
 
-  if (m_fail_stats.find(streamID) == m_fail_stats.end()) {
-    std::vector<std::vector<unsigned long long>> new_val;
-    new_val.resize(NUM_MEM_ACCESS_TYPE);
-    for (unsigned j = 0; j < NUM_MEM_ACCESS_TYPE; ++j) {
-      new_val[j].resize(NUM_CACHE_RESERVATION_FAIL_STATUS, 0);
-    }
-    m_fail_stats.insert(std::pair<unsigned long long,
-                                  std::vector<std::vector<unsigned long long>>>(
-        streamID, new_val));
-  }
-  m_fail_stats.at(streamID)[access_type][fail_outcome]++;
+  m_fail_stats[access_type][fail_outcome]++;
 }
 
 enum cache_request_status cache_stats::select_stats_status(
@@ -735,8 +934,7 @@ enum cache_request_status cache_stats::select_stats_status(
 }
 
 unsigned long long &cache_stats::operator()(int access_type, int access_outcome,
-                                            bool fail_outcome,
-                                            unsigned long long streamID) {
+                                            bool fail_outcome) {
   ///
   /// Simple method to read/modify the stat corresponding to (access_type,
   /// access_outcome) Used overloaded () to avoid the need for separate
@@ -746,18 +944,17 @@ unsigned long long &cache_stats::operator()(int access_type, int access_outcome,
     if (!check_fail_valid(access_type, access_outcome))
       assert(0 && "Unknown cache access type or fail outcome");
 
-    return m_fail_stats.at(streamID)[access_type][access_outcome];
+    return m_fail_stats[access_type][access_outcome];
   } else {
     if (!check_valid(access_type, access_outcome))
       assert(0 && "Unknown cache access type or access outcome");
 
-    return m_stats.at(streamID)[access_type][access_outcome];
+    return m_stats[access_type][access_outcome];
   }
 }
 
 unsigned long long cache_stats::operator()(int access_type, int access_outcome,
-                                           bool fail_outcome,
-                                           unsigned long long streamID) const {
+                                           bool fail_outcome) const {
   ///
   /// Const accessor into m_stats.
   ///
@@ -765,12 +962,12 @@ unsigned long long cache_stats::operator()(int access_type, int access_outcome,
     if (!check_fail_valid(access_type, access_outcome))
       assert(0 && "Unknown cache access type or fail outcome");
 
-    return m_fail_stats.at(streamID)[access_type][access_outcome];
+    return m_fail_stats[access_type][access_outcome];
   } else {
     if (!check_valid(access_type, access_outcome))
       assert(0 && "Unknown cache access type or access outcome");
 
-    return m_stats.at(streamID)[access_type][access_outcome];
+    return m_stats[access_type][access_outcome];
   }
 }
 
@@ -779,74 +976,15 @@ cache_stats cache_stats::operator+(const cache_stats &cs) {
   /// Overloaded + operator to allow for simple stat accumulation
   ///
   cache_stats ret;
-  for (auto iter = m_stats.begin(); iter != m_stats.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    ret.m_stats.insert(std::pair<unsigned long long,
-                                 std::vector<std::vector<unsigned long long>>>(
-        streamID, m_stats.at(streamID)));
-  }
-  for (auto iter = m_stats_pw.begin(); iter != m_stats_pw.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    ret.m_stats_pw.insert(
-        std::pair<unsigned long long,
-                  std::vector<std::vector<unsigned long long>>>(
-            streamID, m_stats_pw.at(streamID)));
-  }
-  for (auto iter = m_fail_stats.begin(); iter != m_fail_stats.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    ret.m_fail_stats.insert(
-        std::pair<unsigned long long,
-                  std::vector<std::vector<unsigned long long>>>(
-            streamID, m_fail_stats.at(streamID)));
-  }
-  for (auto iter = cs.m_stats.begin(); iter != cs.m_stats.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    if (ret.m_stats.find(streamID) == ret.m_stats.end()) {
-      ret.m_stats.insert(
-          std::pair<unsigned long long,
-                    std::vector<std::vector<unsigned long long>>>(
-              streamID, cs.m_stats.at(streamID)));
-    } else {
-      for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-        for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-          ret.m_stats.at(streamID)[type][status] +=
-              cs(type, status, false, streamID);
-        }
-      }
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
+      ret(type, status, false) =
+          m_stats[type][status] + cs(type, status, false);
     }
-  }
-  for (auto iter = cs.m_stats_pw.begin(); iter != cs.m_stats_pw.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    if (ret.m_stats_pw.find(streamID) == ret.m_stats_pw.end()) {
-      ret.m_stats_pw.insert(
-          std::pair<unsigned long long,
-                    std::vector<std::vector<unsigned long long>>>(
-              streamID, cs.m_stats_pw.at(streamID)));
-    } else {
-      for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-        for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-          ret.m_stats_pw.at(streamID)[type][status] +=
-              cs(type, status, false, streamID);
-        }
-      }
-    }
-  }
-  for (auto iter = cs.m_fail_stats.begin(); iter != cs.m_fail_stats.end();
-       ++iter) {
-    unsigned long long streamID = iter->first;
-    if (ret.m_fail_stats.find(streamID) == ret.m_fail_stats.end()) {
-      ret.m_fail_stats.insert(
-          std::pair<unsigned long long,
-                    std::vector<std::vector<unsigned long long>>>(
-              streamID, cs.m_fail_stats.at(streamID)));
-    } else {
-      for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-        for (unsigned status = 0; status < NUM_CACHE_RESERVATION_FAIL_STATUS;
-             ++status) {
-          ret.m_fail_stats.at(streamID)[type][status] +=
-              cs(type, status, true, streamID);
-        }
-      }
+    for (unsigned status = 0; status < NUM_CACHE_RESERVATION_FAIL_STATUS;
+         ++status) {
+      ret(type, status, true) =
+          m_fail_stats[type][status] + cs(type, status, true);
     }
   }
   ret.m_cache_port_available_cycles =
@@ -862,52 +1000,16 @@ cache_stats &cache_stats::operator+=(const cache_stats &cs) {
   ///
   /// Overloaded += operator to allow for simple stat accumulation
   ///
-  for (auto iter = cs.m_stats.begin(); iter != cs.m_stats.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    if (m_stats.find(streamID) == m_stats.end()) {
-      m_stats.insert(std::pair<unsigned long long,
-                               std::vector<std::vector<unsigned long long>>>(
-          streamID, cs.m_stats.at(streamID)));
-    } else {
-      for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-        for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-          m_stats.at(streamID)[type][status] +=
-              cs(type, status, false, streamID);
-        }
-      }
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
+      m_stats[type][status] += cs(type, status, false);
     }
-  }
-  for (auto iter = cs.m_stats_pw.begin(); iter != cs.m_stats_pw.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    if (m_stats_pw.find(streamID) == m_stats_pw.end()) {
-      m_stats_pw.insert(std::pair<unsigned long long,
-                                  std::vector<std::vector<unsigned long long>>>(
-          streamID, cs.m_stats_pw.at(streamID)));
-    } else {
-      for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-        for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-          m_stats_pw.at(streamID)[type][status] +=
-              cs(type, status, false, streamID);
-        }
-      }
+    for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
+      m_stats_pw[type][status] += cs(type, status, false);
     }
-  }
-  for (auto iter = cs.m_fail_stats.begin(); iter != cs.m_fail_stats.end();
-       ++iter) {
-    unsigned long long streamID = iter->first;
-    if (m_fail_stats.find(streamID) == m_fail_stats.end()) {
-      m_fail_stats.insert(
-          std::pair<unsigned long long,
-                    std::vector<std::vector<unsigned long long>>>(
-              streamID, cs.m_fail_stats.at(streamID)));
-    } else {
-      for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-        for (unsigned status = 0; status < NUM_CACHE_RESERVATION_FAIL_STATUS;
-             ++status) {
-          m_fail_stats.at(streamID)[type][status] +=
-              cs(type, status, true, streamID);
-        }
-      }
+    for (unsigned status = 0; status < NUM_CACHE_RESERVATION_FAIL_STATUS;
+         ++status) {
+      m_fail_stats[type][status] += cs(type, status, true);
     }
   }
   m_cache_port_available_cycles += cs.m_cache_port_available_cycles;
@@ -916,8 +1018,7 @@ cache_stats &cache_stats::operator+=(const cache_stats &cs) {
   return *this;
 }
 
-void cache_stats::print_stats(FILE *fout, unsigned long long streamID,
-                              const char *cache_name) const {
+void cache_stats::print_stats(FILE *fout, const char *cache_name) const {
   ///
   /// For a given CUDA stream, print out each non-zero cache statistic for every
   /// memory access type and status "cache_name" defaults to "Cache_stats" when
@@ -928,53 +1029,36 @@ void cache_stats::print_stats(FILE *fout, unsigned long long streamID,
 
   std::vector<unsigned> total_access;
   std::string m_cache_name = cache_name;
-  for (auto iter = m_stats.begin(); iter != m_stats.end(); ++iter) {
-    unsigned long long streamid = iter->first;
-    // when streamID is specified, skip stats for all other streams, otherwise,
-    // print stats from all streams
-    if ((streamID != -1) && (streamid != streamID)) continue;
-    total_access.clear();
-    total_access.resize(NUM_MEM_ACCESS_TYPE, 0);
-    for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-      for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-        fprintf(fout, "\t%s[%s][%s] = %llu\n", m_cache_name.c_str(),
-                mem_access_type_str((enum mem_access_type)type),
-                cache_request_status_str((enum cache_request_status)status),
-                m_stats.at(streamid)[type][status]);
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
+      fprintf(fout, "\t%s[%s][%s] = %llu\n", m_cache_name.c_str(),
+              mem_access_type_str((enum mem_access_type)type),
+              cache_request_status_str((enum cache_request_status)status),
+              m_stats[type][status]);
 
-        if (status != RESERVATION_FAIL && status != MSHR_HIT)
-          // MSHR_HIT is a special type of SECTOR_MISS
-          // so its already included in the SECTOR_MISS
-          total_access[type] += m_stats.at(streamid)[type][status];
-      }
+      if (status != RESERVATION_FAIL && status != MSHR_HIT)
+        // MSHR_HIT is a special type of SECTOR_MISS
+        // so its already included in the SECTOR_MISS
+        total_access[type] += m_stats[type][status];
     }
-    for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-      if (total_access[type] > 0)
-        fprintf(fout, "\t%s[%s][%s] = %u\n", m_cache_name.c_str(),
-                mem_access_type_str((enum mem_access_type)type), "TOTAL_ACCESS",
-                total_access[type]);
-    }
+  }
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    if (total_access[type] > 0)
+      fprintf(fout, "\t%s[%s][%s] = %u\n", m_cache_name.c_str(),
+              mem_access_type_str((enum mem_access_type)type), "TOTAL_ACCESS",
+              total_access[type]);
   }
 }
 
-void cache_stats::print_fail_stats(FILE *fout, unsigned long long streamID,
-                                   const char *cache_name) const {
+void cache_stats::print_fail_stats(FILE *fout, const char *cache_name) const {
   std::string m_cache_name = cache_name;
-  for (auto iter = m_fail_stats.begin(); iter != m_fail_stats.end(); ++iter) {
-    unsigned long long streamid = iter->first;
-    // when streamID is specified, skip stats for all other streams, otherwise,
-    // print stats from all streams
-    if ((streamID != -1) && (streamid != streamID)) continue;
-    for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-      for (unsigned fail = 0; fail < NUM_CACHE_RESERVATION_FAIL_STATUS;
-           ++fail) {
-        if (m_fail_stats.at(streamid)[type][fail] > 0) {
-          fprintf(
-              fout, "\t%s[%s][%s] = %llu\n", m_cache_name.c_str(),
-              mem_access_type_str((enum mem_access_type)type),
-              cache_fail_status_str((enum cache_reservation_fail_reason)fail),
-              m_fail_stats.at(streamid)[type][fail]);
-        }
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    for (unsigned fail = 0; fail < NUM_CACHE_RESERVATION_FAIL_STATUS; ++fail) {
+      if (m_fail_stats[type][fail] > 0) {
+        fprintf(fout, "\t%s[%s][%s] = %llu\n", m_cache_name.c_str(),
+                mem_access_type_str((enum mem_access_type)type),
+                cache_fail_status_str((enum cache_reservation_fail_reason)fail),
+                m_fail_stats[type][fail]);
       }
     }
   }
@@ -995,8 +1079,8 @@ void cache_sub_stats::print_port_stats(FILE *fout,
 }
 
 unsigned long long cache_stats::get_stats(
-    enum mem_access_type *access_type, unsigned num_access_type,
-    enum cache_request_status *access_status,
+    unsigned kernel_id, enum mem_access_type *access_type,
+    unsigned num_access_type, enum cache_request_status *access_status,
     unsigned num_access_status) const {
   ///
   /// Returns a sum of the stats corresponding to each "access_type" and
@@ -1005,43 +1089,36 @@ unsigned long long cache_stats::get_stats(
   /// cache_request_statuses.
   ///
   unsigned long long total = 0;
-  for (auto iter = m_stats.begin(); iter != m_stats.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    for (unsigned type = 0; type < num_access_type; ++type) {
-      for (unsigned status = 0; status < num_access_status; ++status) {
-        if (!check_valid((int)access_type[type], (int)access_status[status]))
-          assert(0 && "Unknown cache access type or access outcome");
-        total += m_stats.at(streamID)[access_type[type]][access_status[status]];
-      }
+  for (unsigned type = 0; type < num_access_type; ++type) {
+    for (unsigned status = 0; status < num_access_status; ++status) {
+      if (!check_valid((int)access_type[type], (int)access_status[status]))
+        assert(0 && "Unknown cache access type or access outcome");
+      total += m_stats[access_type[type]][access_status[status]];
     }
   }
   return total;
 }
 
-void cache_stats::get_sub_stats(struct cache_sub_stats &css) const {
+void cache_stats::get_sub_stats(unsigned kernel_id,
+                                struct cache_sub_stats &css) const {
   ///
   /// Overwrites "css" with the appropriate statistics from this cache.
   ///
   struct cache_sub_stats t_css;
   t_css.clear();
 
-  for (auto iter = m_stats.begin(); iter != m_stats.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-      for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-        if (status == HIT || status == MISS || status == SECTOR_MISS ||
-            status == HIT_RESERVED)
-          t_css.accesses += m_stats.at(streamID)[type][status];
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
+      if (status == HIT || status == MISS || status == SECTOR_MISS ||
+          status == HIT_RESERVED)
+        t_css.accesses += m_stats[type][status];
 
-        if (status == MISS || status == SECTOR_MISS)
-          t_css.misses += m_stats.at(streamID)[type][status];
+      if (status == MISS || status == SECTOR_MISS)
+        t_css.misses += m_stats[type][status];
 
-        if (status == HIT_RESERVED)
-          t_css.pending_hits += m_stats.at(streamID)[type][status];
+      if (status == HIT_RESERVED) t_css.pending_hits += m_stats[type][status];
 
-        if (status == RESERVATION_FAIL)
-          t_css.res_fails += m_stats.at(streamID)[type][status];
-      }
+      if (status == RESERVATION_FAIL) t_css.res_fails += m_stats[type][status];
     }
   }
 
@@ -1052,55 +1129,49 @@ void cache_stats::get_sub_stats(struct cache_sub_stats &css) const {
   css = t_css;
 }
 
-void cache_stats::get_sub_stats_pw(struct cache_sub_stats_pw &css) const {
+void cache_stats::get_sub_stats_pw(unsigned kernel_id,
+                                   struct cache_sub_stats_pw &css) const {
   ///
   /// Overwrites "css" with the appropriate statistics from this cache.
   ///
   struct cache_sub_stats_pw t_css;
   t_css.clear();
 
-  for (auto iter = m_stats_pw.begin(); iter != m_stats_pw.end(); ++iter) {
-    unsigned long long streamID = iter->first;
-    for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-      for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
-        if (status == HIT || status == MISS || status == SECTOR_MISS ||
-            status == HIT_RESERVED)
-          t_css.accesses += m_stats_pw.at(streamID)[type][status];
+  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
+    for (unsigned status = 0; status < NUM_CACHE_REQUEST_STATUS; ++status) {
+      if (status == HIT || status == MISS || status == SECTOR_MISS ||
+          status == HIT_RESERVED)
+        t_css.accesses += m_stats_pw[type][status];
 
-        if (status == HIT) {
-          if (type == GLOBAL_ACC_R || type == CONST_ACC_R ||
-              type == INST_ACC_R) {
-            t_css.read_hits += m_stats_pw.at(streamID)[type][status];
-          } else if (type == GLOBAL_ACC_W) {
-            t_css.write_hits += m_stats_pw.at(streamID)[type][status];
-          }
+      if (status == HIT) {
+        if (type == GLOBAL_ACC_R || type == CONST_ACC_R || type == INST_ACC_R) {
+          t_css.read_hits += m_stats_pw[type][status];
+        } else if (type == GLOBAL_ACC_W) {
+          t_css.write_hits += m_stats_pw[type][status];
         }
+      }
 
-        if (status == MISS || status == SECTOR_MISS) {
-          if (type == GLOBAL_ACC_R || type == CONST_ACC_R ||
-              type == INST_ACC_R) {
-            t_css.read_misses += m_stats_pw.at(streamID)[type][status];
-          } else if (type == GLOBAL_ACC_W) {
-            t_css.write_misses += m_stats_pw.at(streamID)[type][status];
-          }
+      if (status == MISS || status == SECTOR_MISS) {
+        if (type == GLOBAL_ACC_R || type == CONST_ACC_R || type == INST_ACC_R) {
+          t_css.read_misses += m_stats_pw[type][status];
+        } else if (type == GLOBAL_ACC_W) {
+          t_css.write_misses += m_stats_pw[type][status];
         }
+      }
 
-        if (status == HIT_RESERVED) {
-          if (type == GLOBAL_ACC_R || type == CONST_ACC_R ||
-              type == INST_ACC_R) {
-            t_css.read_pending_hits += m_stats_pw.at(streamID)[type][status];
-          } else if (type == GLOBAL_ACC_W) {
-            t_css.write_pending_hits += m_stats_pw.at(streamID)[type][status];
-          }
+      if (status == HIT_RESERVED) {
+        if (type == GLOBAL_ACC_R || type == CONST_ACC_R || type == INST_ACC_R) {
+          t_css.read_pending_hits += m_stats_pw[type][status];
+        } else if (type == GLOBAL_ACC_W) {
+          t_css.write_pending_hits += m_stats_pw[type][status];
         }
+      }
 
-        if (status == RESERVATION_FAIL) {
-          if (type == GLOBAL_ACC_R || type == CONST_ACC_R ||
-              type == INST_ACC_R) {
-            t_css.read_res_fails += m_stats_pw.at(streamID)[type][status];
-          } else if (type == GLOBAL_ACC_W) {
-            t_css.write_res_fails += m_stats_pw.at(streamID)[type][status];
-          }
+      if (status == RESERVATION_FAIL) {
+        if (type == GLOBAL_ACC_R || type == CONST_ACC_R || type == INST_ACC_R) {
+          t_css.read_res_fails += m_stats_pw[type][status];
+        } else if (type == GLOBAL_ACC_W) {
+          t_css.write_res_fails += m_stats_pw[type][status];
         }
       }
     }
@@ -1140,6 +1211,27 @@ void cache_stats::sample_cache_port_utility(bool data_port_busy,
   if (fill_port_busy) {
     m_cache_fill_port_busy_cycles += 1;
   }
+}
+
+void cache_stats::expand_cache_stats(unsigned kernel_id) {
+  while (kernel_id + 1 > m_stats.size()) {
+    unsigned start_point = m_stats.size();
+    m_stats.resize(m_stats.size() + kernel_inc_count);
+    m_stats_pw.resize(m_stats_pw.size() + kernel_inc_count);
+    m_fail_stats.resize(m_fail_stats.size() + kernel_inc_count);
+    for (unsigned i = start_point; i < m_stats.size(); i++) {
+      m_stats[i].resize(NUM_MEM_ACCESS_TYPE);
+      m_stats_pw[i].resize(NUM_MEM_ACCESS_TYPE);
+      m_fail_stats[i].resize(NUM_MEM_ACCESS_TYPE);
+      for (unsigned j = 0; j < NUM_MEM_ACCESS_TYPE; ++j) {
+        m_stats[i][j].resize(NUM_CACHE_REQUEST_STATUS, 0);
+        m_stats_pw[i][j].resize(NUM_CACHE_REQUEST_STATUS, 0);
+        m_fail_stats[i][j].resize(NUM_CACHE_RESERVATION_FAIL_STATUS, 0);
+      }
+    }
+  }
+  assert(m_stats.size() == m_stats_pw.size());
+  assert(m_stats.size() == m_fail_stats.size());
 }
 
 baseline_cache::bandwidth_management::bandwidth_management(cache_config &config)
@@ -1255,7 +1347,9 @@ void baseline_cache::fill(mem_fetch *mf, unsigned time) {
   if (m_config.m_alloc_policy == ON_MISS)
     m_tag_array->fill(e->second.m_cache_index, time, mf);
   else if (m_config.m_alloc_policy == ON_FILL) {
-    m_tag_array->fill(e->second.m_block_addr, time, mf, mf->is_write());
+    bool is_graphics = mf->is_graphics();
+    bool is_tex = mf->get_inst().is_tex();
+    m_tag_array->fill(e->second.m_block_addr, time, mf, mf->is_write(), is_graphics, is_tex);
   } else
     abort();
   bool has_atomic = false;
@@ -1368,7 +1462,7 @@ void baseline_cache::send_read_request(new_addr_type addr,
       m_tag_array->access(block_addr, time, cache_index, wb, evicted, mf);
 
     m_mshrs.add(mshr_addr, mf);
-    m_stats.inc_stats(mf->get_access_type(), MSHR_HIT, mf->get_streamID());
+    m_stats.inc_stats(mf->get_access_type(), MSHR_HIT);
     do_miss = true;
 
   } else if (!mshr_hit && mshr_avail &&
@@ -1389,11 +1483,9 @@ void baseline_cache::send_read_request(new_addr_type addr,
 
     do_miss = true;
   } else if (mshr_hit && !mshr_avail)
-    m_stats.inc_fail_stats(mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL);
   else if (!mshr_hit && !mshr_avail)
-    m_stats.inc_fail_stats(mf->get_access_type(), MSHR_ENRTY_FAIL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MSHR_ENRTY_FAIL);
   else
     assert(0);
 }
@@ -1453,8 +1545,7 @@ cache_request_status data_cache::wr_hit_wt(new_addr_type addr,
                                            std::list<cache_event> &events,
                                            enum cache_request_status status) {
   if (miss_queue_full(0)) {
-    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     return RESERVATION_FAIL;  // cannot handle request this cycle
   }
 
@@ -1482,8 +1573,7 @@ cache_request_status data_cache::wr_hit_we(new_addr_type addr,
                                            std::list<cache_event> &events,
                                            enum cache_request_status status) {
   if (miss_queue_full(0)) {
-    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     return RESERVATION_FAIL;  // cannot handle request this cycle
   }
 
@@ -1532,14 +1622,11 @@ enum cache_request_status data_cache::wr_miss_wa_naive(
          (m_miss_queue.size() < m_config.m_miss_queue_size)))) {
     // check what is the exactly the failure reason
     if (miss_queue_full(2))
-      m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     else if (mshr_hit && !mshr_avail)
-      m_stats.inc_fail_stats(mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL);
     else if (!mshr_hit && !mshr_avail)
-      m_stats.inc_fail_stats(mf->get_access_type(), MSHR_ENRTY_FAIL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), MSHR_ENRTY_FAIL);
     else
       assert(0);
 
@@ -1558,10 +1645,10 @@ enum cache_request_status data_cache::wr_miss_wa_naive(
                        mf->get_access_warp_mask(), mf->get_access_byte_mask(),
                        mf->get_access_sector_mask(), m_gpu->gpgpu_ctx);
 
-  mem_fetch *n_mf = new mem_fetch(
-      *ma, NULL, mf->get_streamID(), mf->get_ctrl_size(), mf->get_wid(),
-      mf->get_sid(), mf->get_tpc(), mf->get_mem_config(),
-      m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle);
+  mem_fetch *n_mf =
+      new mem_fetch(*ma, NULL, mf->get_ctrl_size(), mf->get_wid(),
+                    mf->get_sid(), mf->get_tpc(), mf->get_mem_config(),
+                    m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle);
 
   bool do_miss = false;
   bool wb = false;
@@ -1583,7 +1670,7 @@ enum cache_request_status data_cache::wr_miss_wa_naive(
           evicted.m_block_addr, m_wrbk_type, mf->get_access_warp_mask(),
           evicted.m_byte_mask, evicted.m_sector_mask, evicted.m_modified_size,
           true, m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle, -1, -1, -1,
-          NULL, mf->get_streamID());
+          NULL);
       // the evicted block may have wrong chip id when advanced L2 hashing  is
       // used, so set the right chip address from the original mf
       wb->set_chip(mf->get_tlx_addr().chip);
@@ -1609,8 +1696,7 @@ enum cache_request_status data_cache::wr_miss_wa_fetch_on_write(
     // reserve mshr
 
     if (miss_queue_full(0)) {
-      m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
       return RESERVATION_FAIL;  // cannot handle request this cycle
     }
 
@@ -1637,7 +1723,7 @@ enum cache_request_status data_cache::wr_miss_wa_fetch_on_write(
             evicted.m_block_addr, m_wrbk_type, mf->get_access_warp_mask(),
             evicted.m_byte_mask, evicted.m_sector_mask, evicted.m_modified_size,
             true, m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle, -1, -1, -1,
-            NULL, mf->get_streamID());
+            NULL);
         // the evicted block may have wrong chip id when advanced L2 hashing  is
         // used, so set the right chip address from the original mf
         wb->set_chip(mf->get_tlx_addr().chip);
@@ -1657,14 +1743,11 @@ enum cache_request_status data_cache::wr_miss_wa_fetch_on_write(
            (m_miss_queue.size() < m_config.m_miss_queue_size)))) {
       // check what is the exactly the failure reason
       if (miss_queue_full(1))
-        m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                               mf->get_streamID());
+        m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
       else if (mshr_hit && !mshr_avail)
-        m_stats.inc_fail_stats(mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL,
-                               mf->get_streamID());
+        m_stats.inc_fail_stats(mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL);
       else if (!mshr_hit && !mshr_avail)
-        m_stats.inc_fail_stats(mf->get_access_type(), MSHR_ENRTY_FAIL,
-                               mf->get_streamID());
+        m_stats.inc_fail_stats(mf->get_access_type(), MSHR_ENRTY_FAIL);
       else
         assert(0);
 
@@ -1677,8 +1760,7 @@ enum cache_request_status data_cache::wr_miss_wa_fetch_on_write(
     if (m_mshrs.probe(mshr_addr) &&
         m_mshrs.is_read_after_write_pending(mshr_addr) && mf->is_write()) {
       // assert(0);
-      m_stats.inc_fail_stats(mf->get_access_type(), MSHR_RW_PENDING,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), MSHR_RW_PENDING);
       return RESERVATION_FAIL;
     }
 
@@ -1714,7 +1796,7 @@ enum cache_request_status data_cache::wr_miss_wa_fetch_on_write(
             evicted.m_block_addr, m_wrbk_type, mf->get_access_warp_mask(),
             evicted.m_byte_mask, evicted.m_sector_mask, evicted.m_modified_size,
             true, m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle, -1, -1, -1,
-            NULL, mf->get_streamID());
+            NULL);
         // the evicted block may have wrong chip id when advanced L2 hashing  is
         // used, so set the right chip address from the original mf
         wb->set_chip(mf->get_tlx_addr().chip);
@@ -1738,8 +1820,7 @@ enum cache_request_status data_cache::wr_miss_wa_lazy_fetch_on_read(
   // mshr
 
   if (miss_queue_full(0)) {
-    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     return RESERVATION_FAIL;  // cannot handle request this cycle
   }
 
@@ -1782,7 +1863,7 @@ enum cache_request_status data_cache::wr_miss_wa_lazy_fetch_on_read(
           evicted.m_block_addr, m_wrbk_type, mf->get_access_warp_mask(),
           evicted.m_byte_mask, evicted.m_sector_mask, evicted.m_modified_size,
           true, m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle, -1, -1, -1,
-          NULL, mf->get_streamID());
+          NULL);
       // the evicted block may have wrong chip id when advanced L2 hashing  is
       // used, so set the right chip address from the original mf
       wb->set_chip(mf->get_tlx_addr().chip);
@@ -1800,8 +1881,7 @@ enum cache_request_status data_cache::wr_miss_no_wa(
     new_addr_type addr, unsigned cache_index, mem_fetch *mf, unsigned time,
     std::list<cache_event> &events, enum cache_request_status status) {
   if (miss_queue_full(0)) {
-    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     return RESERVATION_FAIL;  // cannot handle request this cycle
   }
 
@@ -1846,8 +1926,7 @@ enum cache_request_status data_cache::rd_miss_base(
   if (miss_queue_full(1)) {
     // cannot handle request this cycle
     // (might need to generate two requests)
-    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     return RESERVATION_FAIL;
   }
 
@@ -1866,7 +1945,7 @@ enum cache_request_status data_cache::rd_miss_base(
           evicted.m_block_addr, m_wrbk_type, mf->get_access_warp_mask(),
           evicted.m_byte_mask, evicted.m_sector_mask, evicted.m_modified_size,
           true, m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle, -1, -1, -1,
-          NULL, mf->get_streamID());
+          NULL);
       // the evicted block may have wrong chip id when advanced L2 hashing  is
       // used, so set the right chip address from the original mf
       wb->set_chip(mf->get_tlx_addr().chip);
@@ -1888,8 +1967,9 @@ enum cache_request_status read_only_cache::access(
   assert(!mf->get_is_write());
   new_addr_type block_addr = m_config.block_addr(addr);
   unsigned cache_index = (unsigned)-1;
+  bool is_graphics = mf->is_graphics();
   enum cache_request_status status =
-      m_tag_array->probe(block_addr, cache_index, mf, mf->is_write());
+      m_tag_array->probe(block_addr, cache_index, mf, mf->is_write(), is_graphics);
   enum cache_request_status cache_status = RESERVATION_FAIL;
 
   if (status == HIT) {
@@ -1906,20 +1986,16 @@ enum cache_request_status read_only_cache::access(
         cache_status = RESERVATION_FAIL;
     } else {
       cache_status = RESERVATION_FAIL;
-      m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), MISS_QUEUE_FULL);
     }
   } else {
-    m_stats.inc_fail_stats(mf->get_access_type(), LINE_ALLOC_FAIL,
-                           mf->get_streamID());
+    m_stats.inc_fail_stats(mf->get_access_type(), LINE_ALLOC_FAIL);
   }
 
   m_stats.inc_stats(mf->get_access_type(),
-                    m_stats.select_stats_status(status, cache_status),
-                    mf->get_streamID());
+                    m_stats.select_stats_status(status, cache_status));
   m_stats.inc_stats_pw(mf->get_access_type(),
-                       m_stats.select_stats_status(status, cache_status),
-                       mf->get_streamID());
+                       m_stats.select_stats_status(status, cache_status));
   return cache_status;
 }
 
@@ -1947,8 +2023,7 @@ enum cache_request_status data_cache::process_tag_probe(
     } else {
       // the only reason for reservation fail here is LINE_ALLOC_FAIL (i.e all
       // lines are reserved)
-      m_stats.inc_fail_stats(mf->get_access_type(), LINE_ALLOC_FAIL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), LINE_ALLOC_FAIL);
     }
   } else {  // Read
     if (probe_status == HIT) {
@@ -1960,8 +2035,7 @@ enum cache_request_status data_cache::process_tag_probe(
     } else {
       // the only reason for reservation fail here is LINE_ALLOC_FAIL (i.e all
       // lines are reserved)
-      m_stats.inc_fail_stats(mf->get_access_type(), LINE_ALLOC_FAIL,
-                             mf->get_streamID());
+      m_stats.inc_fail_stats(mf->get_access_type(), LINE_ALLOC_FAIL);
     }
   }
 
@@ -1981,16 +2055,22 @@ enum cache_request_status data_cache::access(new_addr_type addr, mem_fetch *mf,
   bool wr = mf->get_is_write();
   new_addr_type block_addr = m_config.block_addr(addr);
   unsigned cache_index = (unsigned)-1;
-  enum cache_request_status probe_status =
-      m_tag_array->probe(block_addr, cache_index, mf, mf->is_write(), true);
+
+  enum cache_request_status probe_status;
+
+  if (is_L2() && m_gpu->getShaderCoreConfig()->skip_l2) {
+    probe_status = MISS;
+    cache_index = 0;
+  } else {
+    probe_status = m_tag_array->probe(block_addr, cache_index, mf, mf->is_write(), true);
+  }
+
   enum cache_request_status access_status =
       process_tag_probe(wr, probe_status, addr, cache_index, mf, time, events);
   m_stats.inc_stats(mf->get_access_type(),
-                    m_stats.select_stats_status(probe_status, access_status),
-                    mf->get_streamID());
-  m_stats.inc_stats_pw(mf->get_access_type(),
-                       m_stats.select_stats_status(probe_status, access_status),
-                       mf->get_streamID());
+                    m_stats.select_stats_status(probe_status, access_status));
+  m_stats.inc_stats_pw(mf->get_access_type(), m_stats.select_stats_status(
+                                                  probe_status, access_status));
   return access_status;
 }
 
@@ -2001,6 +2081,9 @@ enum cache_request_status data_cache::access(new_addr_type addr, mem_fetch *mf,
 enum cache_request_status l1_cache::access(new_addr_type addr, mem_fetch *mf,
                                            unsigned time,
                                            std::list<cache_event> &events) {
+  if (m_gpu->getShaderCoreConfig()->perfect_l1) {
+    return HIT;
+  }
   return data_cache::access(addr, mf, time, events);
 }
 
@@ -2052,11 +2135,9 @@ enum cache_request_status tex_cache::access(new_addr_type addr, mem_fetch *mf,
     cache_status = HIT_RESERVED;
   }
   m_stats.inc_stats(mf->get_access_type(),
-                    m_stats.select_stats_status(status, cache_status),
-                    mf->get_streamID());
+                    m_stats.select_stats_status(status, cache_status));
   m_stats.inc_stats_pw(mf->get_access_type(),
-                       m_stats.select_stats_status(status, cache_status),
-                       mf->get_streamID());
+                       m_stats.select_stats_status(status, cache_status));
   return cache_status;
 }
 

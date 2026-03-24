@@ -43,7 +43,7 @@ CUDA_VERSION_STRING:=$(shell $(CUDA_INSTALL_PATH)/bin/nvcc --version | awk '/rel
 CUDART_VERSION:=$(shell echo $(CUDA_VERSION_STRING) | sed 's/\./ /' | awk '{printf("%02u%02u", 10*int($$1), 10*$$2);}')
 
 # Detect GCC Version
-CC_VERSION := $(shell echo $CC_VERSION)
+CC_VERSION := $(shell echo 9.4.0)
 
 # Detect Support for C++11 (C++0x) from GCC Version
 GNUC_CPP0X := 1
