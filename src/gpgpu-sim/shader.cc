@@ -34,6 +34,7 @@
 #include <float.h>
 #include <limits.h>
 #include <string.h>
+#include <vector>
 #include "../../libcuda/gpgpu_context.h"
 #include "../cuda-sim/cuda-sim.h"
 #include "../cuda-sim/ptx-stats.h"
@@ -720,8 +721,18 @@ void shader_core_stats::print(FILE *fout) const {
   // "gpgpu_stall_shd_mem[l_mem_ld][wb_rsrv_fail] = %d\n",
   // gpu_stall_shd_mem_breakdown[L_MEM_ST][WB_CACHE_RSRV_FAIL]);
 
-  fprintf(fout, "gpu_reg_bank_conflict_stalls = %d\n",
-          gpu_reg_bank_conflict_stalls);
+  fprintf(fout, "gpu_reg_bank_conflict_stalls = %d\n", gpu_reg_bank_conflict_stalls);
+
+  fprintf(fout, "\n\n========= GCStack CPI Stack Metrics =========\n\n");
+  fprintf(fout, "gcstack_base = %12.4f\n", (float) gcstack.base);
+  fprintf(fout, "gcstack_idle = %12.4f\n", (float) gcstack.idle);
+  fprintf(fout, "gcstack_sync = %12.4f\n", (float) gcstack.sync);
+  fprintf(fout, "gcstack_control = %12.4f\n", (float) gcstack.control);
+  fprintf(fout, "gcstack_mem_data = %12.4f\n", (float) gcstack.mem_data);
+  fprintf(fout, "gcstack_com_data = %12.4f\n", (float) gcstack.com_data);
+  fprintf(fout, "gcstack_mem_struct = %12.4f\n", (float) gcstack.mem_struct);
+  fprintf(fout, "gcstack_com_struct = %12.4f\n", (float) gcstack.com_struct);
+  fprintf(fout, "\n\n=============================================\n\n");
 
   fprintf(fout, "Warp Occupancy Distribution:\n");
   fprintf(fout, "Stall:%d\t", shader_cycle_distro[2]);
@@ -1125,14 +1136,14 @@ void shader_core_ctx::issue_warp(register_set &pipe_reg_set,
   m_warp[warp_id]->set_next_pc(next_inst->pc + next_inst->isize);
 }
 
-// fCStack issue
+// fGCStack issue
 void shader_core_ctx::issue() {
 
   m_stats->gcstack.tmp_struct = 0;
 
   // Ensure fair round robin issu between schedulers
   unsigned j;
-  std::size_t n_schedulers = schedulers.size();
+  std::size_t n_schedulers = m_stats->n_schedulers;
 
   for (unsigned i = 0; i < n_schedulers; i++) {
     j = (Issue_Prio + i) % n_schedulers;
@@ -1267,25 +1278,32 @@ void scheduler_unit::order_by_priority(
 // fGCStack scheduler
 void scheduler_unit::cycle() {
 
+  m_stats->gcstack_issue = gcstack_local_issue{};
+
   SCHED_DPRINTF("scheduler_unit::cycle()\n");
 
   bool valid_inst  = false;   // there was one warp with a valid instruction to issue (didn't require flush due to control hazard)
   bool ready_inst  = false;   // of the valid instructions, there was one not waiting for pending register writes
   bool issued_inst = false;   // of these we issued one
 
-  m_stats->gcstack_issue = gcstack_local_issue{};
+  std::vector<gcstack_stall_cause> warps_stall_causes = std::vector<gcstack_stall_cause>();
+
+  unsigned sc_mem = 0;
+  unsigned sc_com = 0;
+
 
   order_warps();
 
-  std::vector<shd_warp_t *>::const_iterator iter = m_next_cycle_prioritized_warps.begin();
+  std::vector<shd_warp_t *>::const_iterator iter;
 
 
+  for (iter = m_next_cycle_prioritized_warps.begin(); iter != m_next_cycle_prioritized_warps.end(); iter++) {
 
-  for (iter; iter != m_next_cycle_prioritized_warps.end(); iter++) {
+    gcstack_stall_cause stall_cause = gcstack_stall_cause::NO_STALL;
 
     // Don't consider warps that are not yet valid
     if ((*iter) == NULL || (*iter)->done_exit()) {
-      m_stats->gcstack_issue.idle++; // fGCStack idle
+      m_stats->gcstack_issue.idle++;
       continue;
     }
     SCHED_DPRINTF("Testing (warp_id %u, dynamic_warp_id %u)\n", (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
@@ -1297,7 +1315,9 @@ void scheduler_unit::cycle() {
     bool diff_exec_units = m_shader->m_config->gpgpu_dual_issue_diff_exec_units; // In tis mode, we only allow dual issue to diff execution units (as in Maxwell and Pascal)
     exec_unit_type_t previous_issued_inst_exec_type = exec_unit_type_t::NONE;
 
-    if (warp(warp_id).ibuffer_empty()) {
+    bool is_ibuffer_empty = warp(warp_id).ibuffer_empty();
+
+    if (is_ibuffer_empty) {
       SCHED_DPRINTF(
         "Warp (warp_id %u, dynamic_warp_id %u) fails as ibuffer_empty\n",
         (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
@@ -1305,6 +1325,9 @@ void scheduler_unit::cycle() {
     }
 
     if (warp(warp_id).waiting()) {
+      if (is_ibuffer_empty) stall_cause = gcstack_stall_cause::IDLE_WARP;
+      else                  stall_cause = gcstack_stall_cause::SYNCHRONIZATION;
+
       SCHED_DPRINTF(
         "Warp (warp_id %u, dynamic_warp_id %u) fails as waiting for "
         "barrier\n",
@@ -1354,13 +1377,13 @@ void scheduler_unit::cycle() {
           );
 
           // control hazard
-          m_stats->gcstack_issue.control++; // fGCStack control
+          stall_cause = gcstack_stall_cause::CONTROL_HAZARD;
           warp(warp_id).set_next_pc(pc);
           warp(warp_id).ibuffer_flush();
 
         } else {
           valid_inst = true;
-          bool collision_in_scoreboard = m_scoreboard->checkCollision(warp_id, pI);
+          bool collision_in_scoreboard = m_scoreboard->checkCollision(warp_id, pI, sc_mem, sc_com);
           if (!collision_in_scoreboard) {
             SCHED_DPRINTF(
               "Warp (warp_id %u, dynamic_warp_id %u) passes scoreboard\n",
@@ -1373,10 +1396,11 @@ void scheduler_unit::cycle() {
 
             assert(warp(warp_id).inst_in_pipeline());
 
-            if ((pI->op == LOAD_OP) || (pI->op == STORE_OP) ||
-                (pI->op == MEMORY_BARRIER_OP) ||
-                (pI->op == TENSOR_CORE_LOAD_OP) ||
-                (pI->op == TENSOR_CORE_STORE_OP))
+            if ((pI->op == LOAD_OP) ||
+              (pI->op == STORE_OP) ||
+              (pI->op == MEMORY_BARRIER_OP) ||
+              (pI->op == TENSOR_CORE_LOAD_OP) ||
+              (pI->op == TENSOR_CORE_STORE_OP))
             {
               if (m_mem_out->has_free(m_shader->m_config->sub_core_model, m_id)
                 && (!diff_exec_units || previous_issued_inst_exec_type != exec_unit_type_t::MEM))
@@ -1401,16 +1425,16 @@ void scheduler_unit::cycle() {
                 // operations on INT unit and SP-FPU on SP unit (like in Volta)
                 // if INT unit pipline does not exist, then execute all ALU, INT
                 // and SP operations on SP unit (as in Fermi, Pascal GPUs)
-                if (m_shader->m_config->gpgpu_num_int_units > 0
-                  && int_pipe_avail && pI->op != SP_OP && !(diff_exec_units
-                  && previous_issued_inst_exec_type == exec_unit_type_t::INT))
+                if (m_shader->m_config->gpgpu_num_int_units > 0 &&
+                  int_pipe_avail && pI->op != SP_OP && !(diff_exec_units &&
+                  previous_issued_inst_exec_type == exec_unit_type_t::INT))
                 {
                   execute_on_INT = true;
                 }
 
-                else if (sp_pipe_avail && (m_shader->m_config->gpgpu_num_int_units == 0
-                  || (m_shader->m_config->gpgpu_num_int_units > 0 && pI->op == SP_OP))
-                  && !(diff_exec_units && previous_issued_inst_exec_type == exec_unit_type_t::SP))
+                else if (sp_pipe_avail && (
+                  m_shader->m_config->gpgpu_num_int_units == 0 || (m_shader->m_config->gpgpu_num_int_units > 0 && pI->op == SP_OP)) &&
+                  !(diff_exec_units && previous_issued_inst_exec_type == exec_unit_type_t::SP))
                 {
                     execute_on_SP = true;
                 }
@@ -1449,8 +1473,8 @@ void scheduler_unit::cycle() {
                 }
               } else if ((m_shader->m_config->gpgpu_num_dp_units > 0) &&
                 (pI->op == DP_OP) &&
-                !(diff_exec_units && p
-                revious_issued_inst_exec_type == exec_unit_type_t::DP))
+                !(diff_exec_units &&
+                previous_issued_inst_exec_type == exec_unit_type_t::DP))
               {
                 bool dp_pipe_avail = (m_shader->m_config->gpgpu_num_dp_units > 0) && m_dp_out->has_free(m_shader->m_config->sub_core_model, m_id);
 
@@ -1511,11 +1535,20 @@ void scheduler_unit::cycle() {
               }
 
             }  // end of else
+
+            if (!warp_inst_issued) {
+              stall_cause = gcstack_stall_cause::STRUCTURAL_HAZARD;
+            }
           } else {
             SCHED_DPRINTF(
               "Warp (warp_id %u, dynamic_warp_id %u) fails scoreboard\n",
               (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
             );
+            if (sc_mem != 0) {
+              stall_cause = gcstack_stall_cause::MEMORY_OPERATION;
+            } else {
+              stall_cause = gcstack_stall_cause::LONG_COMPUTATION;
+            }
           }
         }
       } else if (valid) {
@@ -1540,6 +1573,7 @@ void scheduler_unit::cycle() {
       checked++;
     }
 
+    warps_stall_causes.push_back(stall_cause);
 
     if (issued) {
       // This might be a bit inefficient, but we need to maintain
@@ -1548,9 +1582,9 @@ void scheduler_unit::cycle() {
       // supervised_is index with each entry in the
       // m_next_cycle_prioritized_warps vector. For now, just run through until
       // you find the right warp_id
-      std::vector<shd_warp_t *>::const_iterator supervised_iter = m_supervised_warps.begin();
+      std::vector<shd_warp_t *>::const_iterator supervised_iter;
 
-      for (supervised_iter; supervised_iter != m_supervised_warps.end(); ++supervised_iter) {
+      for (m_supervised_warps.begin(); supervised_iter != m_supervised_warps.end(); ++supervised_iter) {
         if (*iter == *supervised_iter) {
           m_last_supervised_issued = supervised_iter;
         }
@@ -1564,6 +1598,44 @@ void scheduler_unit::cycle() {
 
       break;
     }
+  }
+
+  if (issued_inst) {
+    m_stats->gcstack.base++;
+  } else {
+    std::vector<gcstack_stall_cause>::const_iterator warp_status;
+
+    for (warp_status = warps_stall_causes.begin(); warp_status != warps_stall_causes.end(); warp_status++) {
+      switch (*warp_status) {
+        case IDLE_WARP:
+          m_stats->gcstack_issue.idle++;
+          break;
+        case SYNCHRONIZATION:
+          m_stats->gcstack_issue.sync++;
+          break;
+        case CONTROL_HAZARD:
+          m_stats->gcstack_issue.control++;
+          break;
+        case MEMORY_OPERATION:
+          m_stats->gcstack_issue.mem_data++;
+          break;
+        case LONG_COMPUTATION:
+          m_stats->gcstack_issue.com_data++;
+          break;
+        case STRUCTURAL_HAZARD:
+          m_stats->gcstack.tmp_struct++;
+          break;
+        default:
+          break;
+      }
+    }
+
+    size_t num_warp_scheds = m_stats->n_schedulers;
+    m_stats->gcstack.idle     += (double) m_stats->gcstack_issue.idle / num_warp_scheds;
+    m_stats->gcstack.sync     += (double) m_stats->gcstack_issue.sync / num_warp_scheds;
+    m_stats->gcstack.control  += (double) m_stats->gcstack_issue.control / num_warp_scheds;
+    m_stats->gcstack.mem_data += (double) m_stats->gcstack_issue.mem_data / num_warp_scheds;
+    m_stats->gcstack.com_data += (double) m_stats->gcstack_issue.com_data / num_warp_scheds;
   }
 
   // issue stall statistics:
@@ -1813,8 +1885,11 @@ int shader_core_ctx::test_res_bus(int latency) {
 }
 
 
-// fGCStack execute
 void shader_core_ctx::execute() {
+
+  m_stats->gcstack_execute = gcstack_local_execute{};
+
+  std::vector<gcstack_stall_cause> warps_stall_causes = std::vector<gcstack_stall_cause>();
 
   for (unsigned i = 0; i < num_result_bus; i++) {
     *(m_result_bus[i]) >>= 1;
@@ -1822,6 +1897,7 @@ void shader_core_ctx::execute() {
 
   for (unsigned n = 0; n < m_num_function_units; n++) {
     unsigned multiplier = m_fu[n]->clock_multiplier();
+    gcstack_stall_cause stall_cause = gcstack_stall_cause::NO_STALL;
 
     for (unsigned c = 0; c < multiplier; c++) {
       m_fu[n]->cycle();
@@ -1834,28 +1910,69 @@ void shader_core_ctx::execute() {
     unsigned reg_id;
     bool partition_issue = m_config->sub_core_model && m_fu[n]->is_issue_partitioned();
 
-    if (partition_issue) {
-      reg_id = m_fu[n]->get_issue_reg_id();
-    }
+    if (partition_issue) reg_id = m_fu[n]->get_issue_reg_id();
 
     warp_inst_t **ready_reg = issue_inst.get_ready(partition_issue, reg_id);
 
-    if (issue_inst.has_ready(partition_issue, reg_id) && m_fu[n]->can_issue(**ready_reg)) {
+    bool warp_in_pipeline = issue_inst.has_ready(partition_issue, reg_id);
+    bool fu_is_compatible = m_fu[n]->can_issue(**ready_reg);
+    bool fu_is_busy = m_fu[n]->is_busy((*ready_reg)->latency);
+    bool fu_is_compatible_but_busy = (fu_is_compatible && fu_is_busy);
 
-      bool schedule_wb_now = !m_fu[n]->stallable();
-      int resbus = -1;
+    if (!warp_in_pipeline) continue;
 
-      if (schedule_wb_now && (resbus = test_res_bus((*ready_reg)->latency)) != -1) {
+    bool inst_was_issued = false;
+
+    if (fu_is_compatible) {
+
+      int resbus = test_res_bus((*ready_reg)->latency);
+      bool fu_is_stallable      = !m_fu[n]->stallable();
+      bool result_bus_available = (resbus != -1);
+      bool can_issue_without_bus_reservation = fu_is_stallable;
+      bool can_issue_with_bus_reservation    = (!fu_is_stallable && result_bus_available);
+
+      if (can_issue_without_bus_reservation) {
+        inst_was_issued = true;
+        m_fu[n]->issue(issue_inst);
+      }
+      else if (can_issue_with_bus_reservation) {
         assert((*ready_reg)->latency < MAX_ALU_LATENCY);
+        inst_was_issued = true;
         m_result_bus[resbus]->set((*ready_reg)->latency);
         m_fu[n]->issue(issue_inst);
-      } else if (!schedule_wb_now) {
-        m_fu[n]->issue(issue_inst);
-      } else {
-        // stall issue (cannot reserve result bus)
       }
     }
+
+    bool fu_is_ldst        = strcmp(m_fu[n]->get_name(), "MEM");
+    bool structural_hazard = (!inst_was_issued && (fu_is_compatible || fu_is_compatible_but_busy));
+
+    if (structural_hazard) stall_cause = fu_is_ldst ? STRUCTURAL_HAZARD_MEMORY : STRUCTURAL_HAZARD_COMPUTE;
+
+    warps_stall_causes.push_back(stall_cause);
   }
+
+  std::vector<gcstack_stall_cause>::const_iterator warp_status;
+
+  for (warp_status = warps_stall_causes.begin(); warp_status != warps_stall_causes.end(); warp_status++) {
+    switch (*warp_status) {
+      case STRUCTURAL_HAZARD_MEMORY:
+        m_stats->gcstack_execute.mem_struct++;
+        break;
+      case STRUCTURAL_HAZARD_COMPUTE:
+        m_stats->gcstack_execute.com_struct++;
+        break;
+      default:
+        break;
+    }
+  }
+
+  std::size_t num_warp_scheds = m_stats->n_schedulers;
+  local_cycle total_struct    = m_stats->gcstack_execute.mem_struct + m_stats->gcstack_execute.com_struct;
+  double mem_portion          = (double) m_stats->gcstack_execute.mem_struct / total_struct;
+  double com_portion          = (double) m_stats->gcstack_execute.com_struct / total_struct;
+  double struct_per_scheduler = (double) m_stats->gcstack.tmp_struct / num_warp_scheds;
+  m_stats->gcstack.mem_struct += struct_per_scheduler * mem_portion;
+  m_stats->gcstack.com_struct += struct_per_scheduler * com_portion;
 }
 
 
@@ -3695,6 +3812,8 @@ void shader_core_ctx::cycle() {
   if (!isactive() && get_not_completed() == 0) return;
 
   m_stats->shader_cycles[m_sid]++;
+
+  m_stats->n_schedulers = schedulers.size();
   writeback();
   execute();
   read_operands();

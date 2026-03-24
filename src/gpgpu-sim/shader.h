@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <bitset>
+#include <cstddef>
 #include <deque>
 #include <list>
 #include <map>
@@ -1144,6 +1145,11 @@ class simd_function_unit {
   }
   const char *get_name() { return m_name.c_str(); }
 
+  bool is_busy(unsigned latency) {
+    bool available = m_dispatch_reg->empty() && !occupied.test(latency);
+    return !available;
+  }
+
  protected:
   std::string m_name;
   const shader_core_config *m_config;
@@ -2022,10 +2028,12 @@ class shader_core_stats : public shader_core_stats_pod {
   friend class TwoLevelScheduler;
   friend class LooseRoundRobbinScheduler;
 
+  // fGCStack
  public:
   gcstack_global gcstack;
   gcstack_local_issue gcstack_issue;
-  gcstack_local_execute gcstack_execute
+  gcstack_local_execute gcstack_execute;
+  std::size_t n_schedulers;
 };
 
 class memory_config;
@@ -2084,6 +2092,7 @@ class shader_core_ctx : public core_t {
   void accept_ldst_unit_response(class mem_fetch *mf);
   void broadcast_barrier_reduction(unsigned cta_id, unsigned bar_id,
                                    warp_set_t warps);
+
   void set_kernel(kernel_info_t *k) {
     assert(k);
     m_kernel = k;

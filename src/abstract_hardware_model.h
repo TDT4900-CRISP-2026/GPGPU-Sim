@@ -32,6 +32,10 @@
 #ifndef ABSTRACT_HARDWARE_MODEL_INCLUDED
 #define ABSTRACT_HARDWARE_MODEL_INCLUDED
 
+#if defined(__DEV__)
+#include "dev.h"
+#endif
+
 // Forward declarations
 class gpgpu_sim;
 class kernel_info_t;
@@ -510,7 +514,9 @@ const unsigned long long STATIC_ALLOC_LIMIT =
 
 #if !defined(__CUDA_RUNTIME_API_H__)
 
+#if !defined(__DEV__)
 #include "builtin_types.h"
+#endif
 
 struct cudaArray {
   void *devPtr;
@@ -1527,6 +1533,24 @@ class register_set {
   }
 
   unsigned get_size() { return regs.size(); }
+
+  unsigned count_ready(bool sub_core_model, unsigned reg_id) {
+    if (!sub_core_model) {
+      unsigned cnt = 0;
+      for (int i = 0; i < regs.size(); i++) {
+        if (not regs[i]->empty())
+          cnt++;
+      }
+      return cnt;
+    }
+    else {
+      assert(reg_id < regs.size());
+      if (not regs[reg_id]->empty())
+        return 1;
+      else
+        return 0;
+    }
+  }
 
  private:
   std::vector<warp_inst_t *> regs;
