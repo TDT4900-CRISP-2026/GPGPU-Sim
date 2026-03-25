@@ -413,6 +413,8 @@ class scheduler_unit {  // this can be copied freely, so can be used in std
 
   int get_schd_id() const { return m_id; }
 
+  kernel_info_t* get_active_kernel();
+
  protected:
   virtual void do_on_warp_issued(
       unsigned warp_id, unsigned num_issued,
@@ -2479,6 +2481,8 @@ class shader_core_ctx : public core_t {
 
   unsigned long long m_last_inst_gpu_sim_cycle;
   unsigned long long m_last_inst_gpu_tot_sim_cycle;
+
+  unsigned kernel_uid = -1;
 
   // general information
   unsigned m_sid;  // shader id

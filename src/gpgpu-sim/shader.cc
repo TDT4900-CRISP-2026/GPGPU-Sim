@@ -1212,8 +1212,9 @@ void scheduler_unit::order_by_priority(
 // fGCStack
 void shader_core_ctx::issue() {
 
+  kernel_info_t* kernel = m_gpu->m_uid_to_kernel_info[kernel_uid];
 
-  if (m_kernel) m_kernel->gcstack.tmp_struct = 0;
+  if (kernel) kernel->gcstack.tmp_struct = 0;
 
   // Ensure fair round robin issu between schedulers
   unsigned j;
@@ -1231,10 +1232,35 @@ void shader_core_ctx::issue() {
 }
 
 
+kernel_info_t* scheduler_unit::get_active_kernel() {
+
+  kernel_info_t* kernel = NULL;
+
+  std::vector<shd_warp_t *>::const_iterator iter;
+  for (iter = m_next_cycle_prioritized_warps.begin(); iter != m_next_cycle_prioritized_warps.end(); iter++) {
+    if ((*iter) == NULL || (*iter)->done_exit()) continue;
+
+    unsigned warp_id = (*iter)->get_warp_id();
+
+    if (warp(warp_id).ibuffer_empty()) continue;
+
+    const warp_inst_t *pI = warp(warp_id).ibuffer_next_inst();
+    bool valid = warp(warp_id).ibuffer_next_valid();
+    if (!pI || !valid) continue;
+
+    unsigned kernel_id = pI->get_kernel_uid();
+
+    kernel = m_shader->m_gpu->m_uid_to_kernel_info[kernel_id];
+
+    if(kernel) break;
+  }
+  return kernel;
+}
+
 // fGCStack
 void scheduler_unit::cycle() {
 
-  kernel_info_t *m_kernel = m_shader->m_kernel;
+  kernel_info_t *m_kernel = m_shader->m_gpu->m_uid_to_kernel_info[m_shader->kernel_uid];
 
 
   if (m_kernel) m_kernel->gcstack_issue = gcstack_local_issue{};
@@ -1628,7 +1654,9 @@ void scheduler_unit::cycle() {
 // fGCStack
 void shader_core_ctx::execute() {
 
-  if (m_kernel) m_kernel->gcstack_execute = gcstack_local_execute{};
+  kernel_info_t *this_kernel = m_gpu->m_uid_to_kernel_info[kernel_uid];
+
+  if (this_kernel) this_kernel->gcstack_execute = gcstack_local_execute{};
 
   std::vector<GCSTACK> warps_stall_causes = std::vector<GCSTACK>();
 
@@ -1696,17 +1724,17 @@ void shader_core_ctx::execute() {
     warps_stall_causes.push_back(stall_cause);
   }
 
-  if (!m_kernel) return;
+  if (!this_kernel) return;
 
   std::vector<GCSTACK>::const_iterator warp_status;
 
   for (warp_status = warps_stall_causes.begin(); warp_status != warps_stall_causes.end(); warp_status++) {
     switch (*warp_status) {
       case GCSTACK::STRUCTURAL_HAZARD_MEMORY:
-        m_kernel->gcstack_execute.mem_struct++;
+        this_kernel->gcstack_execute.mem_struct++;
         break;
       case GCSTACK::STRUCTURAL_HAZARD_COMPUTE:
-        m_kernel->gcstack_execute.com_struct++;
+        this_kernel->gcstack_execute.com_struct++;
         break;
       default:
         break;
@@ -1714,18 +1742,18 @@ void shader_core_ctx::execute() {
   }
 
   std::size_t num_warp_scheds = m_stats->n_schedulers;
-  local_cycle total_struct    = m_kernel->gcstack_execute.mem_struct + m_kernel->gcstack_execute.com_struct;
+  local_cycle total_struct    = this_kernel->gcstack_execute.mem_struct + this_kernel->gcstack_execute.com_struct;
   double mem_portion          = 0;
   double com_portion          = 0;
   double struct_per_scheduler = 0;
 
   if (total_struct != 0 && num_warp_scheds != 0) {
-    mem_portion          = (double) m_kernel->gcstack_execute.mem_struct / total_struct;
-    com_portion          = (double) m_kernel->gcstack_execute.com_struct / total_struct;
-    struct_per_scheduler = (double) m_kernel->gcstack.tmp_struct / num_warp_scheds;
+    mem_portion          = (double) this_kernel->gcstack_execute.mem_struct / total_struct;
+    com_portion          = (double) this_kernel->gcstack_execute.com_struct / total_struct;
+    struct_per_scheduler = (double) this_kernel->gcstack.tmp_struct / num_warp_scheds;
   }
-  m_kernel->gcstack.mem_struct += struct_per_scheduler * mem_portion;
-  m_kernel->gcstack.com_struct += struct_per_scheduler * com_portion;
+  this_kernel->gcstack.mem_struct += struct_per_scheduler * mem_portion;
+  this_kernel->gcstack.com_struct += struct_per_scheduler * com_portion;
 }
 
 

@@ -2238,7 +2238,7 @@ void shader_core_ctx::issue_block2core(kernel_info_t &kernel) {
       m_running_compute = &kernel;
     }
   }
-
+  kernel_uid = kernel.get_uid();
   kernel.inc_running();
 
   // find a free CTA context
