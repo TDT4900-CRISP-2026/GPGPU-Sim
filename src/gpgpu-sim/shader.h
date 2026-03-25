@@ -2482,7 +2482,7 @@ class shader_core_ctx : public core_t {
   unsigned long long m_last_inst_gpu_sim_cycle;
   unsigned long long m_last_inst_gpu_tot_sim_cycle;
 
-  unsigned kernel_uid = -1;
+  unsigned kernel_uid = 0;
 
   // general information
   unsigned m_sid;  // shader id
