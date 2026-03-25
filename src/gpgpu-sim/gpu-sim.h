@@ -11,7 +11,7 @@
 // 2. Redistributions in binary form must reproduce the above copyright notice,
 //    this list of conditions and the following disclaimer in the documentation
 //    and/or other materials provided with the distribution;
-// 3. Neither the names of The University of British Columbia, Northwestern 
+// 3. Neither the names of The University of British Columbia, Northwestern
 //    University nor the names of their contributors may be used to
 //    endorse or promote products derived from this software without specific
 //    prior written permission.
@@ -708,6 +708,7 @@ class gpgpu_sim : public gpgpu_t {
   virtual void createSIMTCluster() = 0;
 
  public:
+  kernel_info_t* kernel_lookup(unsigned kernel_uid);
   unsigned long long gpu_sim_insn;
   unsigned long long gpu_tot_sim_insn;
   unsigned long long gpu_sim_insn_last_update;
@@ -753,7 +754,7 @@ class gpgpu_sim : public gpgpu_t {
     FINEGRAIN = 0,
     MPS,
     INVALID
-  } concurrent_mode; 
+  } concurrent_mode;
   unsigned concurrent_granularity;
   unsigned dynamic_sm_count;
   bool slicer_sampled;

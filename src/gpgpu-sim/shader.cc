@@ -1212,7 +1212,11 @@ void scheduler_unit::order_by_priority(
 // fGCStack
 void shader_core_ctx::issue() {
 
-  kernel_info_t* kernel = m_gpu->m_uid_to_kernel_info[kernel_uid];
+
+
+  kernel_info_t* kernel = m_gpu->kernel_lookup(kernel_uid);
+
+  //m_gpu->m_uid_to_kernel_info[kernel_uid];
 
   if (kernel) kernel->gcstack.tmp_struct = 0;
 
@@ -1260,7 +1264,9 @@ kernel_info_t* scheduler_unit::get_active_kernel() {
 // fGCStack
 void scheduler_unit::cycle() {
 
-  kernel_info_t *m_kernel = m_shader->m_gpu->m_uid_to_kernel_info[m_shader->kernel_uid];
+  kernel_info_t *m_kernel = m_shader->m_gpu->kernel_lookup(m_shader->kernel_uid);
+
+  //m_uid_to_kernel_info[m_shader->kernel_uid];
 
 
   if (m_kernel) m_kernel->gcstack_issue = gcstack_local_issue{};
@@ -1654,7 +1660,8 @@ void scheduler_unit::cycle() {
 // fGCStack
 void shader_core_ctx::execute() {
 
-  kernel_info_t *this_kernel = m_gpu->m_uid_to_kernel_info[kernel_uid];
+  kernel_info_t *this_kernel = m_gpu->kernel_lookup(kernel_uid);
+  //m_uid_to_kernel_info[kernel_uid];
 
   if (this_kernel) this_kernel->gcstack_execute = gcstack_local_execute{};
 
