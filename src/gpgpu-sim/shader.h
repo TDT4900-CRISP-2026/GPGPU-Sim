@@ -2039,6 +2039,8 @@ class shader_core_stats : public shader_core_stats_pod {
 
  public:
   std::size_t n_schedulers;
+  unsigned long long cycles_where_m_kernel_is_null = 0;
+  unsigned long long cycles_where_m_kernel_exists = 0;
 };
 
 class memory_config;

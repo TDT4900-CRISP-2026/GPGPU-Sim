@@ -1,7 +1,16 @@
+
+
+#define GCSTACK_DEBUG
+
+#define GCSTACK gcstack_stall_t
+
+
+
 typedef double global_cycle;
 typedef long long local_cycle;
 
-enum gcstack_stall_t {
+enum gcstack_stall_t
+{
     IDLE_WARP,                  // Invalid warp or empty ibuffer.
     SYNCHRONIZATION,            // Waiting at a barrier.
     CONTROL_HAZARD,             // Incorrect branch.
