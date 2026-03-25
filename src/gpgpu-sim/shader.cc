@@ -643,11 +643,11 @@ void shader_core_stats::print(FILE *fout) const {
     warp_icount_uarch += m_num_sim_winsn[i];
   }
 
-  #ifdef
+  #ifdef GCSTACK_DEBUG
     fprintf(fout, "\n\n============ GCStack Debug Info ============\n\n");
     fprintf(fout, "m_kernel_exists = %d cycles\n", cycles_where_m_kernel_exists);
     fprintf(fout, "m_kernel_is_null = %d cycles\n", cycles_where_m_kernel_is_null);
-    printf(fout, "\n\n=============================================\n\n");
+    fprintf(fout, "\n\n=============================================\n\n");
   #endif
 
   fprintf(fout, "gpgpu_n_tot_thrd_icount = %lld\n", thread_icount_uarch);
