@@ -643,13 +643,6 @@ void shader_core_stats::print(FILE *fout) const {
     warp_icount_uarch += m_num_sim_winsn[i];
   }
 
-  #ifdef GCSTACK_DEBUG
-    fprintf(fout, "\n\n============ GCStack Debug Info ============\n\n");
-    fprintf(fout, "m_kernel_exists = %d cycles\n", cycles_where_m_kernel_exists);
-    fprintf(fout, "m_kernel_is_null = %d cycles\n", cycles_where_m_kernel_is_null);
-    fprintf(fout, "\n\n=============================================\n\n");
-  #endif
-
   fprintf(fout, "gpgpu_n_tot_thrd_icount = %lld\n", thread_icount_uarch);
   fprintf(fout, "gpgpu_n_tot_w_icount = %lld\n", warp_icount_uarch);
 
@@ -748,6 +741,13 @@ void shader_core_stats::print(FILE *fout) const {
   // gpu_stall_shd_mem_breakdown[L_MEM_ST][WB_CACHE_RSRV_FAIL]);
 
   fprintf(fout, "gpu_reg_bank_conflict_stalls = %d\n", gpu_reg_bank_conflict_stalls);
+
+  //#ifdef GCSTACK_DEBUG
+    fprintf(fout, "\n\n============ GCStack Debug Info ============\n\n");
+    fprintf(fout, "m_kernel_exists = %llu cycles\n", cycles_where_m_kernel_exists);
+    fprintf(fout, "m_kernel_is_null = %llu cycles\n", cycles_where_m_kernel_is_null);
+    fprintf(fout, "\n\n=============================================\n\n");
+  //#endif
 
   fprintf(fout, "Warp Occupancy Distribution:\n");
   fprintf(fout, "Stall:%d\t", shader_cycle_distro[2]);
@@ -3768,10 +3768,10 @@ void shader_core_config::set_pipeline_latency() {
 void shader_core_ctx::cycle() {
   if (!isactive() && get_not_completed() == 0) return;
 
-  #ifdef GCSTACK_DEBUG
+  //#ifdef GCSTACK_DEBUG
     if (m_kernel) m_stats->cycles_where_m_kernel_exists++;
     else m_stats->cycles_where_m_kernel_is_null++;
-  #endif
+  //#endif
 
   m_stats->shader_cycles[m_sid]++;
   writeback();
