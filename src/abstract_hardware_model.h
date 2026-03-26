@@ -383,9 +383,9 @@ class kernel_info_t {
   unsigned prerequisite_kernel;
 
  public:
-  gcstack_global gcstack;
-  gcstack_local_issue gcstack_issue;
-  gcstack_local_execute gcstack_execute;
+  GCSTACK_GLOBAL gcstack;
+  GCSTACK_ISSUE gcstack_issue;
+  GCSTACK_EXECUTE gcstack_execute;
 };
 
 class core_config {

@@ -413,8 +413,6 @@ class scheduler_unit {  // this can be copied freely, so can be used in std
 
   int get_schd_id() const { return m_id; }
 
-  kernel_info_t* get_active_kernel();
-
  protected:
   virtual void do_on_warp_issued(
       unsigned warp_id, unsigned num_issued,
