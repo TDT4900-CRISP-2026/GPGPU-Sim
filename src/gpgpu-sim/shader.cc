@@ -1223,6 +1223,7 @@ void shader_core_ctx::issue() {
   // Ensure fair round robin issu between schedulers
   unsigned j;
   std::size_t n_schedulers = schedulers.size();
+  m_stats->n_schedulers = n_schedulers;
   for (unsigned i = 0; i < n_schedulers; i++) {
     j = (Issue_Prio + i) % n_schedulers;
     schedulers[j]->cycle();
@@ -1320,7 +1321,8 @@ void scheduler_unit::cycle() {
       );
 
     if (warp(warp_id).waiting()) {
-      stall_cause = is_ibuffer_empty ? GCSTACK::IDLE_WARP : GCSTACK::SYNCHRONIZATION;
+      bool final_warp = warp(warp_id).functional_done();
+      stall_cause = final_warp ? GCSTACK::IDLE_WARP : GCSTACK::SYNCHRONIZATION;
 
       SCHED_DPRINTF(
         "Warp (warp_id %u, dynamic_warp_id %u) fails as waiting for "
@@ -1647,7 +1649,7 @@ void scheduler_unit::cycle() {
       }
     }
 
-    std::size_t num_warp_scheds = m_stats->n_schedulers;
+    std::size_t num_warp_scheds = m_shader->m_config->max_warps_per_shader / m_stats->n_schedulers;
     m_kernel->gcstack.idle     += (double) m_kernel->gcstack_issue.idle / num_warp_scheds;
     m_kernel->gcstack.sync     += (double) m_kernel->gcstack_issue.sync / num_warp_scheds;
     m_kernel->gcstack.control  += (double) m_kernel->gcstack_issue.control / num_warp_scheds;
@@ -1748,7 +1750,7 @@ void shader_core_ctx::execute() {
     }
   }
 
-  std::size_t num_warp_scheds = m_stats->n_schedulers;
+  std::size_t num_warp_scheds = m_config->max_warps_per_shader / m_stats->n_schedulers;
   local_cycle total_struct    = this_kernel->gcstack_execute.mem_struct + this_kernel->gcstack_execute.com_struct;
   double mem_portion          = 0;
   double com_portion          = 0;

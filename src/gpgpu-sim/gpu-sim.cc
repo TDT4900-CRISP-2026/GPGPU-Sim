@@ -2214,6 +2214,7 @@ kernel_info_t* gpgpu_sim::kernel_lookup(unsigned kernel_uid) {
 
   std::vector<kernel_info_t *>::const_iterator iter;
   for (iter = m_running_kernels.begin(); iter != m_running_kernels.end(); iter++) {
+    if ((*iter) == NULL) continue;
     if ((*iter)->get_uid() == kernel_uid) {
       return (*iter);
     }
