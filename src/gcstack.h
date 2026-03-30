@@ -1,5 +1,6 @@
 
 
+#include <cstddef>
 #define GCSTACK_DEBUG
 
 #define GCSTACK gcstack_stall_t
@@ -45,6 +46,9 @@ struct GCSTACK_GLOBAL
     global_cycle finished = 0;
     global_cycle empty_ibuf = 0;
     global_cycle last_ins = 0;
+
+    global_cycle issue_tot_struct = 0;
+    global_cycle execute_tot_struct = 0;
 };
 
 
@@ -68,4 +72,6 @@ struct GCSTACK_EXECUTE
 {
     local_cycle mem_struct = 0; // Cycles with no available LD/ST unit.
     local_cycle com_struct = 0; // Cycles with no available ALU unit.
+
+    local_cycle tot_struct = 0;
 };

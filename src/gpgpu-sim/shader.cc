@@ -747,6 +747,7 @@ void shader_core_stats::print(FILE *fout) const {
     fprintf(fout, "\n\n============ GCStack Debug Info ============\n\n");
     fprintf(fout, "m_kernel_exists = %llu cycles\n", cycles_where_m_kernel_exists);
     fprintf(fout, "m_kernel_is_null = %llu cycles\n", cycles_where_m_kernel_is_null);
+    fprintf(fout, "n_warp_slots = %zu\n", n_warp_slots);
     fprintf(fout, "\n\n=============================================\n\n");
   //#endif
 
@@ -1636,7 +1637,8 @@ void scheduler_unit::cycle() {
       }
     }
 
-    std::size_t n_warp_slots = m_shader->m_config->max_warps_per_shader / m_stats->n_schedulers;
+    std::size_t n_warp_slots = m_shader->m_stats->n_warp_slots;
+
     m_kernel->gcstack.idle       += (double) m_kernel->gcstack_issue.idle / n_warp_slots;
     m_kernel->gcstack.finished    += (double) m_kernel->gcstack_issue.finished / n_warp_slots;
     m_kernel->gcstack.empty_ibuf += (double) m_kernel->gcstack_issue.empty_ibuf / n_warp_slots;
@@ -1646,9 +1648,15 @@ void scheduler_unit::cycle() {
     m_kernel->gcstack.mem_data   += (double) m_kernel->gcstack_issue.mem_data / n_warp_slots;
     m_kernel->gcstack.com_data   += (double) m_kernel->gcstack_issue.com_data / n_warp_slots;
 
-    m_kernel->gcstack.mem_struct += (double) m_kernel->gcstack_execute.mem_struct * n_warp_slots;
-    m_kernel->gcstack.com_struct += (double) m_kernel->gcstack_execute.com_struct * n_warp_slots;
+    m_kernel->gcstack.mem_struct += (double) m_kernel->gcstack_execute.mem_struct / n_warp_slots;
+    m_kernel->gcstack.com_struct += (double) m_kernel->gcstack_execute.com_struct / n_warp_slots;
+
+    m_kernel->gcstack.issue_tot_struct   += (double) m_kernel->gcstack_issue.tot_struct / n_warp_slots;
+    m_kernel->gcstack.execute_tot_struct   += (double) m_kernel->gcstack_execute.tot_struct / n_warp_slots;
   }
+  // Todo: gcstack_diff blir ikke 0. Mistenker det har noe med mem_struct og com_struct. De blir bare 0 i output.
+  // Todo: Derfor burde vi introdusere en tot_struct i både issue og execute, og printe ut disse sammen med resten.
+  // Todo: Dersom feilen er her, så vil tot_struct i isssue og execute være forskjellige.
 }
 
 
@@ -1733,9 +1741,11 @@ void shader_core_ctx::execute() {
     switch (*event) {
       case GCSTACK::STRUCTURAL_HAZARD_MEMORY:
         this_kernel->gcstack_execute.mem_struct++;
+        this_kernel->gcstack_execute.tot_struct++;
         break;
       case GCSTACK::STRUCTURAL_HAZARD_COMPUTE:
         this_kernel->gcstack_execute.com_struct++;
+        this_kernel->gcstack_execute.tot_struct++;
         break;
       default:
         break;

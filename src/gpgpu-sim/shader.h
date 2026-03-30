@@ -2085,6 +2085,7 @@ class shader_core_stats : public shader_core_stats_pod {
   std::size_t n_schedulers;
   unsigned long long cycles_where_m_kernel_is_null = 0;
   unsigned long long cycles_where_m_kernel_exists = 0;
+  std::size_t n_warp_slots;
 };
 
 class memory_config;
@@ -2629,6 +2630,7 @@ class exec_shader_core_ctx : public shader_core_ctx {
     create_shd_warp();
     create_schedulers();
     create_exec_pipeline();
+    m_stats->n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
   }
 
   virtual void checkExecutionStatusAndUpdate(warp_inst_t &inst, unsigned t,
