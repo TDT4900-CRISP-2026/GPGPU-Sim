@@ -1626,6 +1626,9 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("\n\n========= GCStack CPI Stack Metrics =========\n\n");
   printf("gcstack_base = %12.4f\n",       (float) k->gcstack.base);
   printf("gcstack_idle = %12.4f\n",       (float) k->gcstack.idle);
+  printf("gcstack_finished = %12.4f\n",    (float) k->gcstack.finished);
+  printf("gcstack_empty_ibuf = %12.4f\n", (float) k->gcstack.empty_ibuf);
+  printf("gcstack_last_ins = %12.4f\n",   (float) k->gcstack.last_ins);
   printf("gcstack_sync = %12.4f\n",       (float) k->gcstack.sync);
   printf("gcstack_control = %12.4f\n",    (float) k->gcstack.control);
   printf("gcstack_mem_data = %12.4f\n",   (float) k->gcstack.mem_data);

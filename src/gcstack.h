@@ -15,6 +15,9 @@ typedef long long local_cycle;
 enum GCSTACK
 {
     IDLE_WARP,                  // Invalid warp or empty ibuffer.
+    FINISHED_EXECUTION,         // Warp has finished execution.
+    EMPTY_IBUFFER,              // The instruction buffer is empty.
+    LAST_INSTRUCTION,           // Last instruction is about to complete.
     SYNCHRONIZATION,            // Waiting at a barrier.
     CONTROL_HAZARD,             // Incorrect branch.
     MEMORY_OPERATION,           // Waiting on load/store operation.
@@ -29,6 +32,7 @@ enum GCSTACK
 
 struct GCSTACK_GLOBAL
 {
+    global_cycle tot = 0;           // Total cycles.
     global_cycle base = 0;          // Productive cycles.
     global_cycle idle = 0;          // Empty pipeline.
     global_cycle sync = 0;          // Barrier synchronization.
@@ -38,7 +42,9 @@ struct GCSTACK_GLOBAL
     global_cycle mem_struct = 0;    // Structural hazards on LD/ST units.
     global_cycle com_struct = 0;    // Structural hazards on ALU units.
 
-    global_cycle tmp_struct = 0;    // Temporary structural hazard counter.
+    global_cycle finished = 0;
+    global_cycle empty_ibuf = 0;
+    global_cycle last_ins = 0;
 };
 
 
@@ -50,6 +56,11 @@ struct GCSTACK_ISSUE
     local_cycle control = 0;    // Cycles with control hazards.
     local_cycle mem_data = 0;   // Cycles waiting for memory operation to finish.
     local_cycle com_data = 0;   // Cycles waiting for long computatino to finish.
+    global_cycle tot_struct = 0;    // Total structural hazards.
+
+    local_cycle finished = 0;
+    local_cycle empty_ibuf = 0;
+    local_cycle last_ins = 0;
 };
 
 

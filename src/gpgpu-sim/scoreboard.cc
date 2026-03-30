@@ -146,7 +146,7 @@ bool Scoreboard::checkCollision(unsigned wid, const class inst_t* inst, unsigned
   // Check for collision, get the intersection of reserved registers and
   // instruction registers
   std::set<int>::const_iterator it2;
-  
+
   for (it2 = inst_regs.begin(); it2 != inst_regs.end(); it2++) {
     if (reg_table[wid].find(*it2) != reg_table[wid].end()) {
       if (islongop(wid, *it2))
@@ -167,4 +167,8 @@ bool Scoreboard::checkCollision(unsigned wid, const class inst_t* inst, unsigned
 
 bool Scoreboard::pendingWrites(unsigned wid) const {
   return !reg_table[wid].empty();
+}
+
+bool Scoreboard::pendingLoads(unsigned wid) const {
+  return !reg_table[wid].empty() && !longopregs[wid].empty();
 }

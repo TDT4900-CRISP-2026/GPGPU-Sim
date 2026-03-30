@@ -964,27 +964,24 @@ void shader_core_ctx::fetch() {
       // already waiting on a cache miss and get next 1-2 instructions from
       // i-cache...
       for (unsigned i = 0; i < m_config->max_warps_per_shader; i++) {
-        unsigned warp_id =
-            (m_last_warp_fetched + 1 + i) % m_config->max_warps_per_shader;
+        unsigned warp_id = (m_last_warp_fetched + 1 + i) % m_config->max_warps_per_shader;
+        shd_warp_t* warp = m_warp[warp_id];
 
-        // this code checks if this warp has finished executing and can be
-        // reclaimed
-        if (m_warp[warp_id]->hardware_done() &&
-            !m_scoreboard->pendingWrites(warp_id) &&
-            !m_warp[warp_id]->done_exit()) {
+        // this code checks if this warp has finished executing and can be reclaimed
+        if (
+          warp->hardware_done() &&
+          !m_scoreboard->pendingWrites(warp_id) &&
+          !warp->done_exit())
+        {
           bool did_exit = false;
           for (unsigned t = 0; t < m_config->warp_size; t++) {
             unsigned tid = warp_id * m_config->warp_size + t;
             if (m_threadState[tid]->m_active == true) {
               m_threadState[tid]->m_active = false;
-              unsigned cta_id = m_warp[warp_id]->get_cta_id();
-              unsigned kernelcta_id = m_warp[warp_id]->get_kernelcta_id();
-              if (m_thread[tid] == NULL) {
-                register_cta_thread_exit(cta_id, kernelcta_id, m_warp[warp_id]->get_kernel_info());
-              } else {
-                register_cta_thread_exit(cta_id, kernelcta_id,
-                                         &(m_thread[tid]->get_kernel()));
-              }
+              unsigned cta_id =warp->get_cta_id();
+              unsigned kernelcta_id = warp->get_kernelcta_id();
+              kernel_info_t* kernel = (m_thread[tid] == NULL) ? warp->get_kernel_info() : &(m_thread[tid]->get_kernel());
+              register_cta_thread_exit(cta_id, kernelcta_id, kernel);
               m_not_completed -= 1;
               m_active_threads.reset(tid);
               did_exit = true;
@@ -1215,7 +1212,7 @@ void shader_core_ctx::issue() {
 
   kernel_info_t* kernel = m_gpu->kernel_lookup(kernel_uid);
 
-  if (kernel) kernel->gcstack.tmp_struct = 0;
+  if (kernel) kernel->gcstack.tot_struct = 0;
 
   // Ensure fair round robin issu between schedulers
   unsigned j;
@@ -1256,18 +1253,20 @@ void scheduler_unit::cycle() {
 
     GCSTACK stall_cause = GCSTACK::NO_STALL;
 
-    // Don't consider warps that are not yet valid
-    if (
-      (*iter) == NULL ||
-      (*iter)->done_exit())
-    {
-      if (m_kernel) {
-        stall_cause = GCSTACK::IDLE_WARP;
-
-        stall_events.push_back(stall_cause);
-      }
+    // Don't consider warps that doesn't exist
+    if ((*iter) == NULL) {
+      stall_cause = GCSTACK::IDLE_WARP;
+      stall_events.push_back(stall_cause);
       continue;
     }
+
+    // Don't consider warps that are not yet valid
+    if ((*iter)->done_exit()) {
+      stall_cause = GCSTACK::FINISHED_EXECUTION;  // Warp has not been re-initialized yet.
+      stall_events.push_back(stall_cause);
+      continue;
+    }
+
     SCHED_DPRINTF(
       "Testing (warp_id %u, dynamic_warp_id %u, kernel_uid %u)\n",
       (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id(), (*iter)->get_kernel_info()->get_uid()
@@ -1282,15 +1281,27 @@ void scheduler_unit::cycle() {
 
     bool is_ibuffer_empty = warp(warp_id).ibuffer_empty();
 
-    if (is_ibuffer_empty)
+    if (is_ibuffer_empty) {
+      stall_cause = GCSTACK::EMPTY_IBUFFER;
       SCHED_DPRINTF(
         "Warp (warp_id %u, dynamic_warp_id %u) fails as ibuffer_empty\n",
         (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
       );
+    }
 
     if (warp(warp_id).waiting()) {
-      bool final_warp = warp(warp_id).functional_done();
-      stall_cause = final_warp ? GCSTACK::IDLE_WARP : GCSTACK::SYNCHRONIZATION;
+      bool threads_completed = warp(warp_id).functional_done();
+      // Todo: Skal vi ha med dette?
+      // if (threads_completed) {
+      //   bool stores_done = warp(warp_id).stores_done();
+      //   bool pending_writes = m_scoreboard->pendingWrites(warp_id);
+      //   bool pending_loads = m_scoreboard->pendingLoads(warp_id);
+
+      //   if (!stores_done) stall_cause  = GCSTACK::MEMORY_OPERATION;
+      //   else if (pending_loads) stall_cause = GCSTACK::MEMORY_OPERATION;
+      //   else stall_cause = GCSTACK::LONG_COMPUTATION;
+      // }
+      stall_cause = threads_completed ? GCSTACK::LAST_INSTRUCTION : GCSTACK::SYNCHRONIZATION; // Last instruction may not have been fully processed yet.
 
       SCHED_DPRINTF(
         "Warp (warp_id %u, dynamic_warp_id %u) fails as waiting for "
@@ -1586,6 +1597,7 @@ void scheduler_unit::cycle() {
 
   if (!m_kernel) return;
 
+  m_kernel->gcstack.tot++;
 
   if (issued_inst) {
     m_kernel->gcstack.base++;
@@ -1596,6 +1608,15 @@ void scheduler_unit::cycle() {
       switch (*event) {
         case GCSTACK::IDLE_WARP:
           m_kernel->gcstack_issue.idle++;
+          break;
+        case GCSTACK::FINISHED_EXECUTION:
+          m_kernel->gcstack_issue.finished++;
+          break;
+        case GCSTACK::EMPTY_IBUFFER:
+          m_kernel->gcstack_issue.empty_ibuf++;
+          break;
+        case GCSTACK::LAST_INSTRUCTION:
+          m_kernel->gcstack_issue.last_ins++;
           break;
         case GCSTACK::SYNCHRONIZATION:
           m_kernel->gcstack_issue.sync++;
@@ -1610,19 +1631,25 @@ void scheduler_unit::cycle() {
           m_kernel->gcstack_issue.com_data++;
           break;
         case GCSTACK::STRUCTURAL_HAZARD:
-          m_kernel->gcstack.tmp_struct++;
+          m_kernel->gcstack_issue.tot_struct++;
           break;
         default:
           break;
       }
     }
 
-    std::size_t num_warp_scheds = m_shader->m_config->max_warps_per_shader / m_stats->n_schedulers;
-    m_kernel->gcstack.idle     += (double) m_kernel->gcstack_issue.idle / num_warp_scheds;
-    m_kernel->gcstack.sync     += (double) m_kernel->gcstack_issue.sync / num_warp_scheds;
-    m_kernel->gcstack.control  += (double) m_kernel->gcstack_issue.control / num_warp_scheds;
-    m_kernel->gcstack.mem_data += (double) m_kernel->gcstack_issue.mem_data / num_warp_scheds;
-    m_kernel->gcstack.com_data += (double) m_kernel->gcstack_issue.com_data / num_warp_scheds;
+    std::size_t n_warp_slots = m_shader->m_config->max_warps_per_shader / m_stats->n_schedulers;
+    m_kernel->gcstack.idle       += (double) m_kernel->gcstack_issue.idle / n_warp_slots;
+    m_kernel->gcstack.finished    += (double) m_kernel->gcstack_issue.finished / n_warp_slots;
+    m_kernel->gcstack.empty_ibuf += (double) m_kernel->gcstack_issue.empty_ibuf / n_warp_slots;
+    m_kernel->gcstack.last_ins   += (double) m_kernel->gcstack_issue.last_ins / n_warp_slots;
+    m_kernel->gcstack.sync       += (double) m_kernel->gcstack_issue.sync / n_warp_slots;
+    m_kernel->gcstack.control    += (double) m_kernel->gcstack_issue.control / n_warp_slots;
+    m_kernel->gcstack.mem_data   += (double) m_kernel->gcstack_issue.mem_data / n_warp_slots;
+    m_kernel->gcstack.com_data   += (double) m_kernel->gcstack_issue.com_data / n_warp_slots;
+
+    m_kernel->gcstack.mem_struct += (double) m_kernel->gcstack_execute.mem_struct * n_warp_slots;
+    m_kernel->gcstack.com_struct += (double) m_kernel->gcstack_execute.com_struct * n_warp_slots;
   }
 }
 
@@ -1717,21 +1744,21 @@ void shader_core_ctx::execute() {
     }
   }
 
-  assert(m_stats->n_schedulers != 0);
-  std::size_t n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
-  assert(n_warp_slots != 0);
+  // assert(m_stats->n_schedulers != 0);
+  // std::size_t n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
+  // assert(n_warp_slots != 0);
 
-  double struct_per_slot = (double) this_kernel->gcstack.tmp_struct / n_warp_slots;
-  double mem_portion     = 0;
-  double com_portion     = 0;
+  // double struct_per_slot = (double) this_kernel->gcstack.tmp_struct / n_warp_slots;
+  // double mem_portion     = 0;
+  // double com_portion     = 0;
 
-  local_cycle total_struct = this_kernel->gcstack_execute.mem_struct + this_kernel->gcstack_execute.com_struct;
-  if (total_struct != 0) {
-    mem_portion = (double) this_kernel->gcstack_execute.mem_struct / total_struct;
-    com_portion = (double) this_kernel->gcstack_execute.com_struct / total_struct;
-  }
-  this_kernel->gcstack.mem_struct += struct_per_slot * mem_portion;
-  this_kernel->gcstack.com_struct += struct_per_slot * com_portion;
+  // local_cycle total_struct = this_kernel->gcstack_execute.mem_struct + this_kernel->gcstack_execute.com_struct;
+  // if (total_struct != 0) {
+  //   mem_portion = (double) this_kernel->gcstack_execute.mem_struct / total_struct;
+  //   com_portion = (double) this_kernel->gcstack_execute.com_struct / total_struct;
+  // }
+  // this_kernel->gcstack.mem_struct += struct_per_slot * mem_portion;
+  // this_kernel->gcstack.com_struct += struct_per_slot * com_portion;
 }
 
 

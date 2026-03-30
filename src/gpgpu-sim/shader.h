@@ -145,10 +145,40 @@ class shd_warp_t {
     is_graphics = is_g;
   }
 
+
+  /**
+   * @brief Checks if all threads in the warp is completed.
+   *
+   * @return
+   * - `true` if `n_completed == m_warp_size`
+   *
+   * - `false` otherwise.
+   */
   bool functional_done() const;
   bool waiting();  // not const due to membar
+
+  /**
+   * @brief Checks if a warp is done using the hardware.
+   *
+   * @return
+   * - `true` if `functional_done() && stores_done() && !inst_in_pipeline()`
+   *
+   * - `false` otherwise
+   */
   bool hardware_done() const;
 
+  /**
+   * @brief Checks whether a thread exit has been registered for threads in this warp.
+   *
+   * In order for a thread exit to be registered, the following must be true:
+   * - `hardware_done() == true`
+   * - `m_scoreboard->pending_writes(warp_id) == false`
+   *
+   * @return
+   * - `true` if `m_done_exit == true`
+   *
+   * - `false` otherwise
+   */
   bool done_exit() const { return m_done_exit; }
   void set_done_exit() { m_done_exit = true; }
 
@@ -214,6 +244,14 @@ class shd_warp_t {
   void set_imiss_pending() { m_imiss_pending = true; }
   void clear_imiss_pending() { m_imiss_pending = false; }
 
+  /**
+   * @brief Checks whether all store requests have been sent (but not necessarily acknowledged yet).
+   *
+   * @return
+   * - `true` if `m_stores_outstanding == 0`
+   *
+   * - `false` otherwise
+   */
   bool stores_done() const { return m_stores_outstanding == 0; }
   void inc_store_req() { m_stores_outstanding++; }
   void dec_store_req() {
@@ -232,6 +270,14 @@ class shd_warp_t {
   unsigned num_issued_inst_in_pipeline() const {
     return (num_inst_in_pipeline() - num_inst_in_buffer());
   }
+  /**
+   * @brief Checks whether the warp has instructions in the pipeline
+   *
+   * @return
+   * - `true` if `m_inst_in_pipeline > 0`
+   *
+   * - `false` otherwise
+   */
   bool inst_in_pipeline() const { return m_inst_in_pipeline > 0; }
   void inc_inst_in_pipeline() { m_inst_in_pipeline++; }
   void dec_inst_in_pipeline() {
@@ -280,13 +326,11 @@ class shd_warp_t {
   unsigned m_n_atomic;  // number of outstanding atomic operations
   bool m_membar;        // if true, warp is waiting at memory barrier
 
-  bool m_done_exit;  // true once thread exit has been registered for threads in
-                     // this warp
+  bool m_done_exit;  // true once thread exit has been registered for threads in this warp
 
   unsigned long long m_last_fetch;
 
-  unsigned m_stores_outstanding;  // number of store requests sent but not yet
-                                  // acknowledged
+  unsigned m_stores_outstanding;  // number of store requests sent but not yet acknowledged
   unsigned m_inst_in_pipeline;
 
   // Jin: cdp support
