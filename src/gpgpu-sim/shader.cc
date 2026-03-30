@@ -1213,11 +1213,7 @@ void scheduler_unit::order_by_priority(
 // fGCStack
 void shader_core_ctx::issue() {
 
-
-
   kernel_info_t* kernel = m_gpu->kernel_lookup(kernel_uid);
-
-  //m_gpu->m_uid_to_kernel_info[kernel_uid];
 
   if (kernel) kernel->gcstack.tmp_struct = 0;
 
@@ -1230,11 +1226,6 @@ void shader_core_ctx::issue() {
     schedulers[j]->cycle();
   }
   Issue_Prio = (Issue_Prio + 1) % n_schedulers;
-
-  // really is issue;
-  // for (unsigned i = 0; i < schedulers.size(); i++) {
-  //    schedulers[i]->cycle();
-  //}
 }
 
 
@@ -1242,9 +1233,6 @@ void shader_core_ctx::issue() {
 void scheduler_unit::cycle() {
 
   kernel_info_t *m_kernel = m_shader->m_gpu->kernel_lookup(m_shader->kernel_uid);
-
-  //m_uid_to_kernel_info[m_shader->kernel_uid];
-
 
   if (m_kernel) m_kernel->gcstack_issue = GCSTACK_ISSUE{};
 
@@ -1643,7 +1631,6 @@ void scheduler_unit::cycle() {
 void shader_core_ctx::execute() {
 
   kernel_info_t *this_kernel = m_gpu->kernel_lookup(kernel_uid);
-  //m_uid_to_kernel_info[kernel_uid];
 
   if (this_kernel) this_kernel->gcstack_execute = GCSTACK_EXECUTE{};
 
