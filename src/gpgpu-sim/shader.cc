@@ -1212,8 +1212,6 @@ void shader_core_ctx::issue() {
 
   kernel_info_t* kernel = m_gpu->kernel_lookup(kernel_uid);
 
-  if (kernel) kernel->gcstack.tot_struct = 0;
-
   // Ensure fair round robin issu between schedulers
   unsigned j;
   std::size_t n_schedulers = schedulers.size();
