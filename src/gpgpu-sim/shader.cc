@@ -1214,7 +1214,8 @@ void shader_core_ctx::issue() {
 
   kernel_info_t* kernel = m_gpu->kernel_lookup(kernel_uid);
 
-  if (m_stats->n_warp_slots == 0) m_stats->n_warp_slots = (std::size_t) m_config->max_warps_per_shader / m_stats->n_schedulers;
+  if (m_stats->n_warp_slots == 0) m_stats->n_warp_slots = (std::size_t)(m_config->max_warps_per_shader / m_stats->n_schedulers);
+
 
   // Ensure fair round robin issu between schedulers
   unsigned j;
