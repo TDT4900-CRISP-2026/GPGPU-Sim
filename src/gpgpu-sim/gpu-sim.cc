@@ -1635,6 +1635,7 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("gcstack_com_data = %12.4f\n",   (float) k->gcstack.com_data);
   printf("gcstack_mem_struct = %12.4f\n", (float) k->gcstack.mem_struct);
   printf("gcstack_com_struct = %12.4f\n", (float) k->gcstack.com_struct);
+  printf("gcstack_tot = %12.4f\n",       (float) k->gcstack.tot);
   printf("\n\n=============================================\n\n");
 
   fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);
