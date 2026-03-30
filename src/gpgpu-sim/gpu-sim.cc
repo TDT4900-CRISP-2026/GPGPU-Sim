@@ -1644,8 +1644,8 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
     - k->gcstack.com_struct;
 
   printf("gcstack_diff = %12.4f\n\n\n", diff);
-  printf("tot_struct_ISSUE = %12.4f", k->gcstack.issue_tot_struct);
-  printf("tot_struct_EXECUTE = %12.4f", k->gcstack.execute_tot_struct);
+  printf("tot_struct_ISSUE = %12.4f\n", k->gcstack.issue_tot_struct);
+  printf("tot_struct_EXECUTE = %12.4f\n", k->gcstack.execute_tot_struct);
   printf("\n\n=============================================\n\n");
 
   fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);
@@ -2264,6 +2264,7 @@ void shader_core_ctx::issue_block2core(kernel_info_t &kernel) {
       m_running_compute = &kernel;
     }
   }
+  m_stats->n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
   kernel_uid = kernel.get_uid();
   kernel.inc_running();
 

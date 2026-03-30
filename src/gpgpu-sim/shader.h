@@ -2145,7 +2145,6 @@ class shader_core_ctx : public core_t {
   void set_kernel(kernel_info_t *k) {
     assert(k);
     m_kernel = k;
-    m_stats->n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
     //        k->inc_running();
     printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
