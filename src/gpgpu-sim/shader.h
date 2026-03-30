@@ -2145,6 +2145,7 @@ class shader_core_ctx : public core_t {
   void set_kernel(kernel_info_t *k) {
     assert(k);
     m_kernel = k;
+    m_stats->n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
     //        k->inc_running();
     printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
@@ -2630,7 +2631,6 @@ class exec_shader_core_ctx : public shader_core_ctx {
     create_shd_warp();
     create_schedulers();
     create_exec_pipeline();
-    m_stats->n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
   }
 
   virtual void checkExecutionStatusAndUpdate(warp_inst_t &inst, unsigned t,
