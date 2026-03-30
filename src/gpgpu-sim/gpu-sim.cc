@@ -2264,7 +2264,6 @@ void shader_core_ctx::issue_block2core(kernel_info_t &kernel) {
       m_running_compute = &kernel;
     }
   }
-  m_stats->n_warp_slots = m_config->max_warps_per_shader / m_stats->n_schedulers;
   kernel_uid = kernel.get_uid();
   kernel.inc_running();
 
