@@ -39,7 +39,7 @@ jobs:
             WORK_DIR="${{ vars.WORK_DIR }}"
             BRANCH="${{ github.ref_name }}"
             cd "$WORK_DIR"
-            source env
+            source .env
             cd gpgpu-sim_distribution
             git fetch origin
             git checkout "$BRANCH"
