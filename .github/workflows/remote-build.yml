@@ -1,0 +1,63 @@
+name: remote-build
+on:
+  push:
+    branches:
+      - '**'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: build
+    steps:
+      - name: "prepare SSH-key"
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_KEY }}" > ~/.ssh/${{ vars.KEY_FILE }}
+          chmod 600 ~/.ssh/${{ vars.KEY_FILE }}
+          ssh-keyscan ${{ secrets.SSH_PROXY }} >> ~/.ssh/known_hosts
+          cat <<EOT >> ~/.ssh/config
+          Host idun
+            HostName ${{ secrets.SSH_HOST }}
+            ProxyJump ${{ secrets.SSH_USER }}@${{ secrets.SSH_PROXY }}
+            User ${{ secrets.SSH_USER }}
+            IdentityFile ~/.ssh/${{ vars.KEY_FILE }}
+            StrictHostKeyChecking=accept-new
+          EOT
+
+      - name: "enter and build"
+        run: |
+          ssh idun bash -s << 'EOF'
+          set -euo pipefail
+          WORK_DIR="${{ vars.WORK_DIR }}"
+          BRANCH="${{ github.ref_name }}"
+          cd "$WORK_DIR"
+          git fetch origin
+          git checkout "$BRANCH"
+          git pull origin "$BRANCH"
+          source env
+          build_artifact
+EOF
+
+      - name: "cleanup"
+        if: always()
+        run: rm -f ~/.ssh/*
+
+      - name: "on error"
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `Build failed: \`${{ github.ref_name }}\``,
+              body: [
+                `**Commit:** \`${{ github.sha }}\``,
+                `**Pushed by:** @${{ github.actor }}`,
+                `**Workflow:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`,
+                '',
+                'Build failed on remote. Check logs..'
+              ].join('\n'),
+              labels: ['build-failure']
+            });         
+        
