@@ -27,16 +27,16 @@ jobs:
       - name: "enter and build"
         run: |
           ssh idun bash -s << 'EOF'
-          set -euo pipefail
-          WORK_DIR="${{ vars.WORK_DIR }}"
-          BRANCH="${{ github.ref_name }}"
-          cd "$WORK_DIR"
-          git fetch origin
-          git checkout "$BRANCH"
-          git pull origin "$BRANCH"
-          source env
-          build_artifact
-EOF
+            set -euo pipefail
+            WORK_DIR="${{ vars.WORK_DIR }}"
+            BRANCH="${{ github.ref_name }}"
+            cd "$WORK_DIR"
+            git fetch origin
+            git checkout "$BRANCH"
+            git pull origin "$BRANCH"
+            source env
+            build_artifact
+          EOF
 
       - name: "cleanup"
         if: always()
