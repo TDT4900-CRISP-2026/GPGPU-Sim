@@ -17,9 +17,16 @@ jobs:
           # ssh-keyscan ${{ secrets.SSH_PROXY }} >> ~/.ssh/known_hosts
           # ssh-keyscan ${{ secrets.SSH_HOST }} >> ~/.ssh/known_hosts
           cat <<EOT >> ~/.ssh/config
+          Host proxy
+            HostName ${{ secrets.SSH_PROXY }}
+            User ${{ secrets.SSH_USER }}
+            Port ${{ secrets.SSH_PORT }}
+            IdentityFile ~/.ssh/${{ vars.KEY_FILE }}
+            StrictHostKeyChecking=yes
+          
           Host idun
             HostName ${{ secrets.SSH_HOST }}
-            ProxyJump ${{ secrets.SSH_USER }}@${{ secrets.SSH_PROXY }}
+            ProxyJump proxy
             User ${{ secrets.SSH_USER }}
             IdentityFile ~/.ssh/${{ vars.KEY_FILE }}
             StrictHostKeyChecking=accept-new
