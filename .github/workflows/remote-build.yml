@@ -14,7 +14,8 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ secrets.SSH_KEY }}" > ~/.ssh/${{ vars.KEY_FILE }}
           chmod 600 ~/.ssh/${{ vars.KEY_FILE }}
-          
+          ssh-keyscan ${{ secrets.SSH_PROXY }} >> ~/.ssh/known_hosts
+          ssh-keyscan ${{ secrets.SSH_HOST }} >> ~/.ssh/known_hosts
           cat <<EOT >> ~/.ssh/config
           Host idun
             HostName ${{ secrets.SSH_HOST }}
