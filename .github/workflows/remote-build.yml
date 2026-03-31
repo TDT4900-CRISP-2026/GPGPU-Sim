@@ -22,6 +22,7 @@ jobs:
             ProxyJump ${{ secrets.SSH_USER }}@${{ secrets.SSH_PROXY }}
             User ${{ secrets.SSH_USER }}
             IdentityFile ~/.ssh/${{ vars.KEY_FILE }}
+            StrictHostKeyChecking=accept-new
           EOT
 
       - name: "enter and build"
