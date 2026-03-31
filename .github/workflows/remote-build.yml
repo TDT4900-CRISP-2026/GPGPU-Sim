@@ -8,6 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: build
+    permissions:
+      issues: write
     steps:
       - name: "prepare SSH-key"
         run: |
