@@ -22,7 +22,7 @@ jobs:
             User ${{ secrets.SSH_USER }}
             Port ${{ secrets.SSH_PORT }}
             IdentityFile ~/.ssh/${{ vars.KEY_FILE }}
-            StrictHostKeyChecking=yes
+            StrictHostKeyChecking=accept-new
           
           Host idun
             HostName ${{ secrets.SSH_HOST }}
