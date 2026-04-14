@@ -1,10 +1,10 @@
 
 
 #include <cstddef>
-#define GCSTACK_DEBUG
 
 #define GCSTACK gcstack_stall_t
 #define GCSTACK_GLOBAL gcstack_global
+#define GCSTACK_DEBUG gcstack_debug_t
 #define GCSTACK_ISSUE gcstack_local_issue
 #define GCSTACK_EXECUTE gcstack_local_execute
 
@@ -49,6 +49,19 @@ struct GCSTACK_GLOBAL
 
     global_cycle issue_tot_struct = 0;
     global_cycle execute_tot_struct = 0;
+};
+
+struct GCSTACK_DEBUG
+{
+    global_cycle execute_kernel_not_null = 0;
+    global_cycle issue_kernel_not_null = 0;
+    global_cycle execute_n_warp_slots_null = 0;
+    global_cycle issue_n_warp_slots_null = 0;
+
+    global_cycle execute_mem_struct = 0;
+    global_cycle execute_com_struct = 0;
+    global_cycle execute_inst_was_issued = 0;
+    global_cycle execute_inst_was_not_issued = 0;
 };
 
 

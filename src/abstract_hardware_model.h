@@ -384,6 +384,7 @@ class kernel_info_t {
 
  public:
   GCSTACK_GLOBAL gcstack;
+  GCSTACK_DEBUG gcstack_debug;
   GCSTACK_ISSUE gcstack_issue;
   GCSTACK_EXECUTE gcstack_execute;
 };

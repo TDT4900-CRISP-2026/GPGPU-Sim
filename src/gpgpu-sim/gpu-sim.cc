@@ -1648,6 +1648,23 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("tot_struct_EXECUTE = %12.4f\n", k->gcstack.execute_tot_struct);
   printf("\n\n=============================================\n\n");
 
+  printf("\n\n========= GCStack CPI DEBUG =========\n\n");
+  k->gcstack_debug.issue_kernel_not_null /= 4;
+  printf("execute_kernel_not_null = %12.4f\n", (float) k->gcstack_debug.execute_kernel_not_null);
+  printf("issue_kernel_not_null = %12.4f\n",   (float) k->gcstack_debug.issue_kernel_not_null);
+  printf("diff_kernel_not_null = %12.4f\n",   (float) (k->gcstack_debug.issue_kernel_not_null - k->gcstack_debug.execute_kernel_not_null));
+
+  printf("execute_n_warp_slots_null = %12.4f\n",   (float) k->gcstack_debug.execute_n_warp_slots_null);
+  printf("issue_n_warp_slots_null = %12.4f\n",   (float) k->gcstack_debug.issue_n_warp_slots_null);
+  printf("diff_n_warp_slots_null = %12.4f\n",   (float) (k->gcstack_debug.issue_n_warp_slots_null - k->gcstack_debug.execute_n_warp_slots_null));
+
+
+  printf("execute_mem_struct = %12.4f\n",   (float) k->gcstack_debug.execute_mem_struct);
+  printf("execute_com_struct = %12.4f\n",   (float) k->gcstack_debug.execute_com_struct);
+  printf("execute_inst_was_issued = %12.4f\n",   (float) k->gcstack_debug.execute_inst_was_issued);
+  printf("execute_inst_was_not_issued = %12.4f\n",   (float) k->gcstack_debug.execute_inst_was_not_issued);
+  printf("\n\n=============================================\n\n");
+
   fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);
 
   // performance counter for stalls due to congestion.
