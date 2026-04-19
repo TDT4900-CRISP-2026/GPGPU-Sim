@@ -217,6 +217,7 @@ class memory_config {
     gpgpu_dram_timing_opt = NULL;
     gpgpu_L2_queue_config = NULL;
     gpgpu_ctx = ctx;
+    m_shader_config = NULL;
   }
   void init() {
     assert(gpgpu_dram_timing_opt);
@@ -314,6 +315,9 @@ class memory_config {
            &write_low_watermark);
   }
   void reg_options(class OptionParser *opp);
+  void set_shader_config(shader_core_config *shader_config) {
+    m_shader_config = shader_config;
+  }
 
   /**
    * @brief Check if the config script is in SST mode
@@ -402,6 +406,9 @@ class memory_config {
   bool simple_dram_model;
   bool SST_mode;
   gpgpu_context *gpgpu_ctx;
+  shader_core_config *m_shader_config;
+
+  gpgpu_sim *get_gpgpu_sim() const;
 };
 
 extern bool g_interactive_debugger_enabled;
@@ -423,6 +430,7 @@ class gpgpu_sim_config : public power_config,
     m_shader_config.init();
     ptx_set_tex_cache_linesize(m_shader_config.m_L1T_config.get_line_sz());
     m_memory_config.init();
+    m_memory_config.set_shader_config(&m_shader_config);
     init_clock_domains();
     power_config::init();
     Trace::init();
@@ -447,15 +455,9 @@ class gpgpu_sim_config : public power_config,
   unsigned num_shader() const { return m_shader_config.num_shader(); }
   unsigned num_cluster() const { return m_shader_config.n_simt_clusters; }
   unsigned get_max_concurrent_kernel() const { return max_concurrent_kernel; }
-
-  /**
-   * @brief Check if we are in SST mode
-   *
-   * @return true
-   * @return false
-   */
-  bool is_SST_mode() const { return m_memory_config.SST_mode; }
-
+  unsigned static_graphics_sm() const {
+    return m_shader_config.gpgpu_graphics_sm_count;
+  }
   unsigned checkpoint_option;
 
   size_t stack_limit() const { return stack_size_limit; }
@@ -466,6 +468,10 @@ class gpgpu_sim_config : public power_config,
   }
 
   bool flush_l1() const { return gpgpu_flush_l1_cache; }
+  unsigned dynamic_sm_count;
+  unsigned mps_sm_count;
+  bool gpgpu_slicer;
+  bool gpgpu_utility;
 
  private:
   void init_clock_domains(void);
@@ -498,6 +504,8 @@ class gpgpu_sim_config : public power_config,
   int gpgpu_cflog_interval;
   char *gpgpu_clock_domains;
   unsigned max_concurrent_kernel;
+  unsigned max_cta_per_kernel;
+  bool enable_max_cta_per_kernel;
 
   // visualizer
   bool g_visualizer_enabled;
@@ -598,7 +606,7 @@ class gpgpu_sim : public gpgpu_t {
            (m_config.gpu_max_completed_cta_opt &&
             (gpu_completed_cta >= m_config.gpu_max_completed_cta_opt));
   }
-  void print_stats(unsigned long long streamID);
+  void print_stats(unsigned kernel_id);
   void update_stats();
   void deadlock_check();
   void inc_completed_cta() { gpu_completed_cta++; }
@@ -622,15 +630,19 @@ class gpgpu_sim : public gpgpu_t {
   bool get_more_cta_left() const;
   bool kernel_more_cta_left(kernel_info_t *kernel) const;
   bool hit_max_cta_count() const;
+  kernel_info_t *select_kernel(unsigned core_id);
+  kernel_info_t *select_kernel(shader_core_ctx *core);
   kernel_info_t *select_kernel();
   PowerscalingCoefficients *get_scaling_coeffs();
   void decrement_kernel_latency();
 
   const gpgpu_sim_config &get_config() const { return m_config; }
-  void gpu_print_stat(unsigned long long streamID);
+  void gpu_print_stat(unsigned kernel_id);
+  void update_stats_size(unsigned kernel_id);
   void dump_pipeline(int mask, int s, int m) const;
 
-  void perf_memcpy_to_gpu(size_t dst_start_addr, size_t count);
+  void perf_memcpy_to_gpu(size_t dst_start_addr, size_t count, bool is_graphics);
+  void invalidate_l2_range(size_t start_addr, size_t count, bool is_graphics);
 
   // The next three functions added to be used by the functional simulation
   // function
@@ -655,6 +667,10 @@ class gpgpu_sim : public gpgpu_t {
    * simulation so far
    */
   simt_core_cluster *getSIMTCluster();
+  simt_core_cluster *getSIMTCluster(unsigned i) {
+    assert(i < m_shader_config->n_simt_clusters);
+    return m_cluster[i];
+  }
 
   void hit_watchpoint(unsigned watchpoint_num, ptx_thread_info *thd,
                       const ptx_instruction *pI);
@@ -669,6 +685,9 @@ class gpgpu_sim : public gpgpu_t {
 
   // backward pointer
   class gpgpu_context *gpgpu_ctx;
+  unsigned get_last_finished_kernel() const { return m_finished_kernel.back(); }
+  void new_frame();
+  bool check_compute_start();
 
  protected:
   // clocks
@@ -678,9 +697,9 @@ class gpgpu_sim : public gpgpu_t {
   void print_dram_stats(FILE *fout) const;
   void shader_print_runtime_stat(FILE *fout);
   void shader_print_l1_miss_stat(FILE *fout) const;
-  void shader_print_cache_stats(FILE *fout) const;
+  void shader_print_cache_stats(FILE *fout, unsigned kernel_id) const;
   void shader_print_scheduler_stat(FILE *fout, bool print_dynamic_info) const;
-  void visualizer_printstat();
+  void visualizer_printstat(unsigned kernel_id);
   void print_shader_cycle_distro(FILE *fout) const;
 
   void gpgpu_debug();
@@ -735,6 +754,7 @@ class gpgpu_sim : public gpgpu_t {
       m_executed_kernel_names;  //< names of kernel for stat printout
   std::vector<unsigned>
       m_executed_kernel_uids;  //< uids of kernel launches for stat printout
+
   std::map<unsigned, watchpoint_event> g_watchpoint_hits;
 
   std::string executed_kernel_info_string();  //< format the kernel information
@@ -745,6 +765,7 @@ class gpgpu_sim : public gpgpu_t {
   virtual void createSIMTCluster() = 0;
 
  public:
+  kernel_info_t* kernel_lookup(unsigned kernel_uid);
   unsigned long long gpu_sim_insn;
   unsigned long long gpu_tot_sim_insn;
   unsigned long long gpu_sim_insn_last_update;
@@ -752,16 +773,53 @@ class gpgpu_sim : public gpgpu_t {
   occupancy_stats gpu_occupancy;
   occupancy_stats gpu_tot_occupancy;
 
-  typedef struct {
-    unsigned long long start_cycle;
-    unsigned long long end_cycle;
-  } kernel_time_t;
-  std::map<unsigned long long, std::map<unsigned, kernel_time_t>>
-      gpu_kernel_time;
-  unsigned long long last_streamID;
-  unsigned long long last_uid;
+  std::vector<unsigned long long> gpu_sim_insn_per_kernel;
+  std::vector<unsigned long long> partiton_replys_in_parallel_per_kernel;
   cache_stats aggregated_l1_stats;
   cache_stats aggregated_l2_stats;
+  unsigned l2_gr_access;
+  unsigned l2_cp_access;
+
+  std::unordered_map<unsigned,std::vector<unsigned long>> vb_addr;
+  std::unordered_map<unsigned,std::vector<unsigned long>> vb_size;
+  std::unordered_map<unsigned,std::vector<unsigned long>> vb_size_per_cta;
+  std::unordered_map<unsigned, kernel_info_t *>
+      m_uid_to_kernel_info;  //< kernel information
+  std::unordered_map<unsigned, unsigned>
+      m_finished_kernels;  // finished kernels
+  std::unordered_map<unsigned, unsigned long long>
+      frame_kernels_elapsed_time;
+  std::unordered_map<unsigned, unsigned long long>
+      last_frame_kernels_elapsed_time;
+  std::vector<unsigned> frame_finished_graphics;
+  std::vector<unsigned> frame_finished_computes;
+  std::unordered_map<unsigned, unsigned long long>
+      compute_cycles;
+  std::unordered_map<unsigned, double> grpahics_error;
+  std::unordered_map<unsigned, unsigned long long> predicted_kernel_cycles;
+  bool start_compute;
+  bool compute_done;
+  bool all_compute_done;
+  bool graphics_done;
+  bool all_graphics_done;
+  unsigned long long predicted_render_cycle;
+  unsigned long long predicted_compute_cycle;
+  double confident;
+  unsigned l2_utility_ratio;
+  unsigned utility_window;
+  enum {
+    FINEGRAIN = 0,
+    MPS,
+    INVALID
+  } concurrent_mode;
+  unsigned concurrent_granularity;
+  unsigned dynamic_sm_count;
+  bool slicer_sampled;
+  unsigned gipc;
+  unsigned cipc;
+
+
+  std::unordered_map<unsigned, unsigned> m_warp_prefetched;
 
   // performance counter for stalls due to congestion.
   unsigned int gpu_stall_dramfull;
@@ -774,6 +832,7 @@ class gpgpu_sim : public gpgpu_t {
   unsigned long long gpu_tot_sim_cycle_parition_util;
   unsigned long long partiton_replys_in_parallel;
   unsigned long long partiton_replys_in_parallel_total;
+  unsigned last_finished_kernel;
 
   FuncCache get_cache_config(std::string kernel_name);
   void set_cache_config(std::string kernel_name, FuncCache cacheConfig);

@@ -58,6 +58,7 @@
 #include "stats.h"
 #include "traffic_breakdown.h"
 
+
 #define NO_OP_FLAG 0xFF
 
 /* READ_PACKET_SIZE:
@@ -140,11 +141,11 @@ class shd_warp_t {
     }
     m_ldgdepbar_buf.clear();
   }
-  void init(address_type start_pc, unsigned cta_id, unsigned wid,
-            const std::bitset<MAX_WARP_SIZE> &active, unsigned dynamic_warp_id,
-            unsigned long long streamID) {
-    m_streamID = streamID;
+  void init(address_type start_pc, unsigned cta_id, unsigned kernel_ctaid, unsigned wid,
+            const std::bitset<MAX_WARP_SIZE> &active,
+            unsigned dynamic_warp_id, unsigned is_g) {
     m_cta_id = cta_id;
+    m_kernelcta_id = kernel_ctaid;
     m_warp_id = wid;
     m_dynamic_warp_id = dynamic_warp_id;
     m_next_pc = start_pc;
@@ -157,26 +158,43 @@ class shd_warp_t {
     // Jin: cdp support
     m_cdp_latency = 0;
     m_cdp_dummy = false;
-
-    // Ni: Initialize ldgdepbar_id
-    m_ldgdepbar_id = 0;
-    m_depbar_start_id = 0;
-    m_depbar_group = 0;
-
-    // Ni: Set waiting to false
-    m_waiting_ldgsts = false;
-
-    // Ni: Clear m_ldgdepbar_buf
-    for (unsigned i = 0; i < m_ldgdepbar_buf.size(); i++) {
-      m_ldgdepbar_buf[i].clear();
-    }
-    m_ldgdepbar_buf.clear();
+    is_graphics = is_g;
   }
 
+
+  /**
+   * @brief Checks if all threads in the warp is completed.
+   *
+   * @return
+   * - `true` if `n_completed == m_warp_size`
+   *
+   * - `false` otherwise.
+   */
   bool functional_done() const;
   bool waiting();  // not const due to membar
+
+  /**
+   * @brief Checks if a warp is done using the hardware.
+   *
+   * @return
+   * - `true` if `functional_done() && stores_done() && !inst_in_pipeline()`
+   *
+   * - `false` otherwise
+   */
   bool hardware_done() const;
 
+  /**
+   * @brief Checks whether a thread exit has been registered for threads in this warp.
+   *
+   * In order for a thread exit to be registered, the following must be true:
+   * - `hardware_done() == true`
+   * - `m_scoreboard->pending_writes(warp_id) == false`
+   *
+   * @return
+   * - `true` if `m_done_exit == true`
+   *
+   * - `false` otherwise
+   */
   bool done_exit() const { return m_done_exit; }
   void set_done_exit() { m_done_exit = true; }
 
@@ -243,6 +261,14 @@ class shd_warp_t {
   void set_imiss_pending() { m_imiss_pending = true; }
   void clear_imiss_pending() { m_imiss_pending = false; }
 
+  /**
+   * @brief Checks whether all store requests have been sent (but not necessarily acknowledged yet).
+   *
+   * @return
+   * - `true` if `m_stores_outstanding == 0`
+   *
+   * - `false` otherwise
+   */
   bool stores_done() const { return m_stores_outstanding == 0; }
   void inc_store_req() { m_stores_outstanding++; }
   void dec_store_req() {
@@ -261,6 +287,14 @@ class shd_warp_t {
   unsigned num_issued_inst_in_pipeline() const {
     return (num_inst_in_pipeline() - num_inst_in_buffer());
   }
+  /**
+   * @brief Checks whether the warp has instructions in the pipeline
+   *
+   * @return
+   * - `true` if `m_inst_in_pipeline > 0`
+   *
+   * - `false` otherwise
+   */
   bool inst_in_pipeline() const { return m_inst_in_pipeline > 0; }
   void inc_inst_in_pipeline() { m_inst_in_pipeline++; }
   void dec_inst_in_pipeline() {
@@ -270,6 +304,7 @@ class shd_warp_t {
 
   unsigned long long get_streamID() const { return m_streamID; }
   unsigned get_cta_id() const { return m_cta_id; }
+  unsigned get_kernelcta_id() const { return m_kernelcta_id; }
 
   unsigned get_dynamic_warp_id() const { return m_dynamic_warp_id; }
   unsigned get_warp_id() const { return m_warp_id; }
@@ -286,6 +321,7 @@ class shd_warp_t {
   unsigned m_warp_id;
   unsigned m_warp_size;
   unsigned m_dynamic_warp_id;
+  unsigned m_kernelcta_id;
 
   address_type m_next_pc;
   unsigned n_completed;  // number of threads in warp completed
@@ -309,29 +345,18 @@ class shd_warp_t {
   unsigned m_n_atomic;  // number of outstanding atomic operations
   bool m_membar;        // if true, warp is waiting at memory barrier
 
-  bool m_done_exit;  // true once thread exit has been registered for threads in
-                     // this warp
+  bool m_done_exit;  // true once thread exit has been registered for threads in this warp
 
   unsigned long long m_last_fetch;
 
-  unsigned m_stores_outstanding;  // number of store requests sent but not yet
-                                  // acknowledged
+  unsigned m_stores_outstanding;  // number of store requests sent but not yet acknowledged
   unsigned m_inst_in_pipeline;
 
   // Jin: cdp support
  public:
   unsigned int m_cdp_latency;
   bool m_cdp_dummy;
-
-  // Ni: LDGDEPBAR barrier support
- public:
-  unsigned int m_ldgdepbar_id;  // LDGDEPBAR barrier ID
-  std::vector<std::vector<warp_inst_t>>
-      m_ldgdepbar_buf;  // LDGDEPBAR barrier buffer
-  unsigned int m_depbar_start_id;
-  unsigned int m_depbar_group;
-  bool m_waiting_ldgsts;  // Ni: Whether the warp is waiting for the LDGSTS
-                          // instrs to finish
+  bool is_graphics;
 };
 
 inline unsigned hw_tid_from_wid(unsigned wid, unsigned warp_size, unsigned i) {
@@ -371,6 +396,7 @@ enum concrete_scheduler {
   CONCRETE_SCHEDULER_RRR,
   CONCRETE_SCHEDULER_WARP_LIMITING,
   CONCRETE_SCHEDULER_OLDEST_FIRST,
+  CONCRETE_SCHEDULER_BEST,
   NUM_CONCRETE_SCHEDULERS
 };
 
@@ -378,7 +404,7 @@ class scheduler_unit {  // this can be copied freely, so can be used in std
                         // containers.
  public:
   scheduler_unit(shader_core_stats *stats, shader_core_ctx *shader,
-                 Scoreboard *scoreboard, simt_stack **simt,
+                 Scoreboard *scoreboard, std::vector<simt_stack *> simt,
                  std::vector<shd_warp_t *> *warp, register_set *sp_out,
                  register_set *dp_out, register_set *sfu_out,
                  register_set *int_out, register_set *tensor_core_out,
@@ -474,7 +500,7 @@ class scheduler_unit {  // this can be copied freely, so can be used in std
   // these things should become accessors: but would need a bigger rearchitect
   // of how shader_core_ctx interacts with its parts.
   Scoreboard *m_scoreboard;
-  simt_stack **m_simt_stack;
+  std::vector<simt_stack *> m_simt_stack;
   // warp_inst_t** m_pipeline_reg;
   std::vector<shd_warp_t *> *m_warp;
   register_set *m_sp_out;
@@ -490,10 +516,29 @@ class scheduler_unit {  // this can be copied freely, so can be used in std
   int m_id;
 };
 
+class best_scheduler : public scheduler_unit {
+ public:
+  best_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
+                Scoreboard *scoreboard, std::vector<simt_stack *>simt,
+                std::vector<shd_warp_t *> *warp, register_set *sp_out,
+                register_set *dp_out, register_set *sfu_out,
+                register_set *int_out, register_set *tensor_core_out,
+                std::vector<register_set *> &spec_cores_out,
+                register_set *mem_out, int id)
+      : scheduler_unit(stats, shader, scoreboard, simt, warp, sp_out, dp_out,
+                       sfu_out, int_out, tensor_core_out, spec_cores_out,
+                       mem_out, id) {}
+  virtual ~best_scheduler() {}
+  virtual void order_warps();
+  virtual void done_adding_supervised_warps() {
+    m_last_supervised_issued = m_supervised_warps.end();
+  }
+};
+
 class lrr_scheduler : public scheduler_unit {
  public:
   lrr_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                Scoreboard *scoreboard, simt_stack **simt,
+                Scoreboard *scoreboard, std::vector<simt_stack *>simt,
                 std::vector<shd_warp_t *> *warp, register_set *sp_out,
                 register_set *dp_out, register_set *sfu_out,
                 register_set *int_out, register_set *tensor_core_out,
@@ -512,7 +557,7 @@ class lrr_scheduler : public scheduler_unit {
 class rrr_scheduler : public scheduler_unit {
  public:
   rrr_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                Scoreboard *scoreboard, simt_stack **simt,
+                Scoreboard *scoreboard, std::vector<simt_stack *>simt,
                 std::vector<shd_warp_t *> *warp, register_set *sp_out,
                 register_set *dp_out, register_set *sfu_out,
                 register_set *int_out, register_set *tensor_core_out,
@@ -531,7 +576,7 @@ class rrr_scheduler : public scheduler_unit {
 class gto_scheduler : public scheduler_unit {
  public:
   gto_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                Scoreboard *scoreboard, simt_stack **simt,
+                Scoreboard *scoreboard, std::vector<simt_stack *>simt,
                 std::vector<shd_warp_t *> *warp, register_set *sp_out,
                 register_set *dp_out, register_set *sfu_out,
                 register_set *int_out, register_set *tensor_core_out,
@@ -550,7 +595,7 @@ class gto_scheduler : public scheduler_unit {
 class oldest_scheduler : public scheduler_unit {
  public:
   oldest_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                   Scoreboard *scoreboard, simt_stack **simt,
+                   Scoreboard *scoreboard, std::vector<simt_stack *>simt,
                    std::vector<shd_warp_t *> *warp, register_set *sp_out,
                    register_set *dp_out, register_set *sfu_out,
                    register_set *int_out, register_set *tensor_core_out,
@@ -569,7 +614,7 @@ class oldest_scheduler : public scheduler_unit {
 class two_level_active_scheduler : public scheduler_unit {
  public:
   two_level_active_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                             Scoreboard *scoreboard, simt_stack **simt,
+                             Scoreboard *scoreboard, std::vector<simt_stack *>simt,
                              std::vector<shd_warp_t *> *warp,
                              register_set *sp_out, register_set *dp_out,
                              register_set *sfu_out, register_set *int_out,
@@ -620,7 +665,7 @@ class two_level_active_scheduler : public scheduler_unit {
 class swl_scheduler : public scheduler_unit {
  public:
   swl_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                Scoreboard *scoreboard, simt_stack **simt,
+                Scoreboard *scoreboard, std::vector<simt_stack *>simt,
                 std::vector<shd_warp_t *> *warp, register_set *sp_out,
                 register_set *dp_out, register_set *sfu_out,
                 register_set *int_out, register_set *tensor_core_out,
@@ -1142,6 +1187,11 @@ class simd_function_unit {
     m_dispatch_reg->print(fp);
   }
   const char *get_name() { return m_name.c_str(); }
+  unsigned get_latency() { return m_dispatch_reg->latency; }
+  bool is_busy(unsigned latency) {
+    bool available = m_dispatch_reg->empty() && !occupied.test(latency);
+    return !available;
+  }
 
  protected:
   std::string m_name;
@@ -1370,6 +1420,7 @@ class ldst_unit : public pipelined_simd_unit {
   void fill(mem_fetch *mf);
   void flush();
   void invalidate();
+  void invalidate_range(new_addr_type addr, unsigned size);
   void writeback();
 
   // accessors
@@ -1404,9 +1455,14 @@ class ldst_unit : public pipelined_simd_unit {
                        unsigned cache_type);
   void get_cache_stats(cache_stats &cs);
 
-  void get_L1D_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1C_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1T_sub_stats(struct cache_sub_stats &css) const;
+  void get_L1D_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1C_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1T_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void update_cache_stats_size(unsigned kernel_id) {
+    m_L1D->update_stats_size(kernel_id);
+    m_L1C->update_stats_size(kernel_id);
+    m_L1T->update_stats_size(kernel_id);
+  }
 
  protected:
   ldst_unit(mem_fetch_interface *icnt,
@@ -1414,7 +1470,8 @@ class ldst_unit : public pipelined_simd_unit {
             shader_core_ctx *core, opndcoll_rfu_t *operand_collector,
             Scoreboard *scoreboard, const shader_core_config *config,
             const memory_config *mem_config, shader_core_stats *stats,
-            unsigned sid, unsigned tpc, l1_cache *new_l1d_cache);
+            unsigned sid, unsigned tpc, l1_cache *new_l1d_cache,
+            gpgpu_sim *gpu);
   void init(mem_fetch_interface *icnt,
             shader_core_mem_fetch_allocator *mf_allocator,
             shader_core_ctx *core, opndcoll_rfu_t *operand_collector,
@@ -1440,6 +1497,8 @@ class ldst_unit : public pipelined_simd_unit {
                                                    warp_inst_t &inst);
   mem_stage_stall_type process_memory_access_queue_l1cache(l1_cache *cache,
                                                            warp_inst_t &inst);
+  gpgpu_sim *m_gpu;
+
   gpgpu_sim *m_gpu;
 
   const memory_config *m_memory_config;
@@ -1706,12 +1765,20 @@ class shader_core_config : public core_config {
 
   unsigned mem2device(unsigned memid) const { return memid + n_simt_clusters; }
 
+  unsigned gpgpu_graphics_sm_count;
   // Jin: concurrent kernel on sm
   bool gpgpu_concurrent_kernel_sm;
+  bool gpgpu_concurrent_mig;
+  bool gpgpu_concurrent_finegrain;
+  bool gpgpu_invalidate_l2;
 
   bool perfect_inst_const_cache;
+  bool skip_l2;
+  bool perfect_l2;
+  bool perfect_l1;
   unsigned inst_fetch_throughput;
   unsigned reg_file_port_throughput;
+  unsigned max_graphic_threads_per_SM;
 
   // specialized unit config strings
   char *specialized_unit_string[SPECIALIZED_UNIT_NUM];
@@ -1791,6 +1858,7 @@ struct shader_core_stats_pod {
                                       [N_MEM_STAGE_STALL_TYPE];
   unsigned gpu_reg_bank_conflict_stalls;
   unsigned *shader_cycle_distro;
+  unsigned compute_issued;
   unsigned *last_shader_cycle_distro;
   unsigned *num_warps_issuable;
   unsigned gpgpu_n_stall_shd_mem;
@@ -1845,7 +1913,8 @@ class shader_core_stats : public shader_core_stats_pod {
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_loadqueued_insn =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
-    m_num_tex_inst = (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
+    m_num_tex_inst =
+        (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_INTdecoded_insn =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_ialu_acesses = (double *)calloc(config->num_shader(), sizeof(double));
@@ -1860,26 +1929,36 @@ class shader_core_stats : public shader_core_stats_pod {
     m_num_idiv_acesses = (double *)calloc(config->num_shader(), sizeof(double));
     m_num_fpdiv_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_dp_acesses = (double *)calloc(config->num_shader(), sizeof(double));
+    m_num_dp_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
     m_num_dpmul_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
+    m_num_dpdiv_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
+    m_num_sp_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_dpdiv_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_sp_acesses = (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_sfu_acesses = (double *)calloc(config->num_shader(), sizeof(double));
     m_num_tensor_core_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
     m_num_const_acesses =
         (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_tex_acesses = (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_sqrt_acesses = (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_log_acesses = (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_sin_acesses = (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_exp_acesses = (double *)calloc(config->num_shader(), sizeof(double));
-    m_num_mem_acesses = (double *)calloc(config->num_shader(), sizeof(double));
+    m_num_tex_acesses =
+        (double *)calloc(config->num_shader(), sizeof(double));
+    m_num_sqrt_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
+    m_num_log_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
+    m_num_sin_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
+    m_num_exp_acesses =
+        (double*) calloc(config->num_shader(),sizeof(double));
+    m_num_mem_acesses =
+        (double *)calloc(config->num_shader(), sizeof(double));
     m_num_sp_committed =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
-    m_num_tlb_hits = (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
+    m_num_tlb_hits =
+        (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_num_tlb_accesses =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_active_sp_lanes =
@@ -1907,7 +1986,8 @@ class shader_core_stats : public shader_core_stats_pod {
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     m_non_rf_operands =
         (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
-    m_n_diverge = (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
+    m_n_diverge =
+        (unsigned *)calloc(config->num_shader(), sizeof(unsigned));
     shader_cycle_distro =
         (unsigned *)calloc(config->warp_size + 3, sizeof(unsigned));
     last_shader_cycle_distro =
@@ -2020,6 +2100,12 @@ class shader_core_stats : public shader_core_stats_pod {
   friend class scheduler_unit;
   friend class TwoLevelScheduler;
   friend class LooseRoundRobbinScheduler;
+
+ public:
+  std::size_t n_schedulers;
+  unsigned long long cycles_where_m_kernel_is_null = 0;
+  unsigned long long cycles_where_m_kernel_exists = 0;
+  std::size_t n_warp_slots = 0;
 };
 
 class memory_config;
@@ -2038,16 +2124,15 @@ class shader_core_mem_fetch_allocator : public mem_fetch_allocator {
                    const active_mask_t &active_mask,
                    const mem_access_byte_mask_t &byte_mask,
                    const mem_access_sector_mask_t &sector_mask, unsigned size,
-                   bool wr, unsigned long long cycle, unsigned wid,
-                   unsigned sid, unsigned tpc, mem_fetch *original_mf,
-                   unsigned long long streamID) const;
+                   bool wr, unsigned long long cycle, unsigned kernel_uid, unsigned wid,
+                   unsigned sid, unsigned tpc, mem_fetch *original_mf) const;
   mem_fetch *alloc(const warp_inst_t &inst, const mem_access_t &access,
-                   unsigned long long cycle) const {
+                   unsigned long long cycle, unsigned kernel_uid) const {
     warp_inst_t inst_copy = inst;
     mem_fetch *mf = new mem_fetch(
         access, &inst_copy, inst.get_streamID(),
         access.is_write() ? WRITE_PACKET_SIZE : READ_PACKET_SIZE,
-        inst.warp_id(), m_core_id, m_cluster_id, m_memory_config, cycle);
+        inst.warp_id(), m_core_id, m_cluster_id, m_memory_config, cycle, kernel_uid);
     return mf;
   }
 
@@ -2082,8 +2167,7 @@ class shader_core_ctx : public core_t {
     assert(k);
     m_kernel = k;
     //        k->inc_running();
-    printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid,
-           m_kernel->get_uid(), m_kernel->name().c_str());
+    printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
   PowerscalingCoefficients *scaling_coeffs;
   // accessors
@@ -2133,12 +2217,19 @@ class shader_core_ctx : public core_t {
                          unsigned &dl1_misses);
 
   void get_cache_stats(cache_stats &cs);
-  void get_L1I_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1D_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1C_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1T_sub_stats(struct cache_sub_stats &css) const;
+  void get_unit_throughput(std::vector<unsigned> &aggregated);
+  void get_unit_throughput_visual(std::vector<unsigned> &aggregated);
+  void get_L1I_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1D_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1C_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1T_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void update_cache_stats_size(unsigned kernel_id) {
+    m_L1I->update_stats_size(kernel_id);
+    m_ldst_unit->update_cache_stats_size(kernel_id);
+  }
 
   void get_icnt_power_stats(long &n_simt_to_mem, long &n_mem_to_simt) const;
+  unsigned get_cluster_id() const;
 
   // debug:
   void display_simt_state(FILE *fout, int mask) const;
@@ -2180,20 +2271,27 @@ class shader_core_ctx : public core_t {
       m_stats->m_num_imul24_acesses[m_sid] =
           m_stats->m_num_imul24_acesses[m_sid] + (double)active_count * latency;
     }
-    m_stats->m_active_exu_threads[m_sid] += active_count;
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
+    m_stats->m_active_exu_warps[m_sid]++;
+   }
+   void incimul32_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_imul32_acesses[m_sid]=m_stats->m_num_imul32_acesses[m_sid]+(double)active_count*latency
+         + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_imul32_acesses[m_sid]=m_stats->m_num_imul32_acesses[m_sid]+(double)active_count*latency;
+    }
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
     m_stats->m_active_exu_warps[m_sid]++;
   }
-  void incimul32_stat(unsigned active_count, double latency) {
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_imul32_acesses[m_sid] =
-          m_stats->m_num_imul32_acesses[m_sid] +
-          (double)active_count * latency +
-          inactive_lanes_accesses_sfu(active_count, latency);
-    } else {
-      m_stats->m_num_imul32_acesses[m_sid] =
-          m_stats->m_num_imul32_acesses[m_sid] + (double)active_count * latency;
+   void incidiv_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_idiv_acesses[m_sid]=m_stats->m_num_idiv_acesses[m_sid]+(double)active_count*latency
+         + inactive_lanes_accesses_sfu(active_count, latency);
+    }else {
+      m_stats->m_num_idiv_acesses[m_sid]=m_stats->m_num_idiv_acesses[m_sid]+(double)active_count*latency;
     }
-    m_stats->m_active_exu_threads[m_sid] += active_count;
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
     m_stats->m_active_exu_warps[m_sid]++;
   }
   void incidiv_stat(unsigned active_count, double latency) {
@@ -2205,7 +2303,7 @@ class shader_core_ctx : public core_t {
       m_stats->m_num_idiv_acesses[m_sid] =
           m_stats->m_num_idiv_acesses[m_sid] + (double)active_count * latency;
     }
-    m_stats->m_active_exu_threads[m_sid] += active_count;
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
     m_stats->m_active_exu_warps[m_sid]++;
   }
   void incfpalu_stat(unsigned active_count, double latency) {
@@ -2219,16 +2317,13 @@ class shader_core_ctx : public core_t {
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
-  }
-  void incfpmul_stat(unsigned active_count, double latency) {
-    // printf("FP MUL stat increament\n");
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_fpmul_acesses[m_sid] =
-          m_stats->m_num_fpmul_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_nonsfu(active_count, latency);
-    } else {
-      m_stats->m_num_fpmul_acesses[m_sid] =
-          m_stats->m_num_fpmul_acesses[m_sid] + (double)active_count * latency;
+   }
+   void incfpdiv_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_fpdiv_acesses[m_sid]=m_stats->m_num_fpdiv_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else {
+      m_stats->m_num_fpdiv_acesses[m_sid]=m_stats->m_num_fpdiv_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
@@ -2242,81 +2337,93 @@ class shader_core_ctx : public core_t {
       m_stats->m_num_fpdiv_acesses[m_sid] =
           m_stats->m_num_fpdiv_acesses[m_sid] + (double)active_count * latency;
     }
-    m_stats->m_active_exu_threads[m_sid] += active_count;
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
     m_stats->m_active_exu_warps[m_sid]++;
-  }
-  void incdpalu_stat(unsigned active_count, double latency) {
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_dp_acesses[m_sid] =
-          m_stats->m_num_dp_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_nonsfu(active_count, latency);
-    } else {
-      m_stats->m_num_dp_acesses[m_sid] =
-          m_stats->m_num_dp_acesses[m_sid] + (double)active_count * latency;
+   }
+   void incdpmul_stat(unsigned active_count,double latency) {
+              // printf("FP MUL stat increament\n");
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_dpmul_acesses[m_sid]=m_stats->m_num_dpmul_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_nonsfu(active_count, latency);
+    }else {
+    m_stats->m_num_dpmul_acesses[m_sid]=m_stats->m_num_dpmul_acesses[m_sid]+(double)active_count*latency;
+    }
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
+    m_stats->m_active_exu_warps[m_sid]++;
+   }
+   void incdpdiv_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_dpdiv_acesses[m_sid]=m_stats->m_num_dpdiv_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else {
+      m_stats->m_num_dpdiv_acesses[m_sid]=m_stats->m_num_dpdiv_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
-  }
-  void incdpmul_stat(unsigned active_count, double latency) {
-    // printf("FP MUL stat increament\n");
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_dpmul_acesses[m_sid] =
-          m_stats->m_num_dpmul_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_nonsfu(active_count, latency);
-    } else {
-      m_stats->m_num_dpmul_acesses[m_sid] =
-          m_stats->m_num_dpmul_acesses[m_sid] + (double)active_count * latency;
+   }
+
+   void incsqrt_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_sqrt_acesses[m_sid]=m_stats->m_num_sqrt_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_sqrt_acesses[m_sid]=m_stats->m_num_sqrt_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
+   }
+
+   void inclog_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_log_acesses[m_sid]=m_stats->m_num_log_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_log_acesses[m_sid]=m_stats->m_num_log_acesses[m_sid]+(double)active_count*latency;
+    }
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
+    m_stats->m_active_exu_warps[m_sid]++;
+   }
+
+   void incexp_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_exp_acesses[m_sid]=m_stats->m_num_exp_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_exp_acesses[m_sid]=m_stats->m_num_exp_acesses[m_sid]+(double)active_count*latency;
+    }
+    m_stats->m_active_exu_threads[m_sid]+=active_count;
+    m_stats->m_active_exu_warps[m_sid]++;
   }
-  void incdpdiv_stat(unsigned active_count, double latency) {
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_dpdiv_acesses[m_sid] =
-          m_stats->m_num_dpdiv_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_sfu(active_count, latency);
-    } else {
-      m_stats->m_num_dpdiv_acesses[m_sid] =
-          m_stats->m_num_dpdiv_acesses[m_sid] + (double)active_count * latency;
+
+   void incsin_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_sin_acesses[m_sid]=m_stats->m_num_sin_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_sin_acesses[m_sid]=m_stats->m_num_sin_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
   }
 
-  void incsqrt_stat(unsigned active_count, double latency) {
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_sqrt_acesses[m_sid] =
-          m_stats->m_num_sqrt_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_sfu(active_count, latency);
-    } else {
-      m_stats->m_num_sqrt_acesses[m_sid] =
-          m_stats->m_num_sqrt_acesses[m_sid] + (double)active_count * latency;
+
+   void inctensor_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_tensor_core_acesses[m_sid]=m_stats->m_num_tensor_core_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_tensor_core_acesses[m_sid]=m_stats->m_num_tensor_core_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
   }
 
-  void inclog_stat(unsigned active_count, double latency) {
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_log_acesses[m_sid] =
-          m_stats->m_num_log_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_sfu(active_count, latency);
-    } else {
-      m_stats->m_num_log_acesses[m_sid] =
-          m_stats->m_num_log_acesses[m_sid] + (double)active_count * latency;
-    }
-    m_stats->m_active_exu_threads[m_sid] += active_count;
-    m_stats->m_active_exu_warps[m_sid]++;
-  }
-
-  void incexp_stat(unsigned active_count, double latency) {
-    if (m_config->gpgpu_clock_gated_lanes == false) {
-      m_stats->m_num_exp_acesses[m_sid] =
-          m_stats->m_num_exp_acesses[m_sid] + (double)active_count * latency +
-          inactive_lanes_accesses_sfu(active_count, latency);
-    } else {
-      m_stats->m_num_exp_acesses[m_sid] =
-          m_stats->m_num_exp_acesses[m_sid] + (double)active_count * latency;
+  void inctex_stat(unsigned active_count,double latency) {
+    if(m_config->gpgpu_clock_gated_lanes==false){
+      m_stats->m_num_tex_acesses[m_sid]=m_stats->m_num_tex_acesses[m_sid]+(double)active_count*latency
+        + inactive_lanes_accesses_sfu(active_count, latency);
+    }else{
+      m_stats->m_num_tex_acesses[m_sid]=m_stats->m_num_tex_acesses[m_sid]+(double)active_count*latency;
     }
     m_stats->m_active_exu_threads[m_sid] += active_count;
     m_stats->m_active_exu_warps[m_sid]++;
@@ -2437,7 +2544,7 @@ class shader_core_ctx : public core_t {
   int test_res_bus(int latency);
   address_type next_pc(int tid) const;
   void fetch();
-  void register_cta_thread_exit(unsigned cta_num, kernel_info_t *kernel);
+  void register_cta_thread_exit(unsigned cta_num, unsigned kernelcta_id, kernel_info_t *kernel);
 
   void decode();
 
@@ -2496,6 +2603,8 @@ class shader_core_ctx : public core_t {
   unsigned long long m_last_inst_gpu_sim_cycle;
   unsigned long long m_last_inst_gpu_tot_sim_cycle;
 
+  unsigned kernel_uid = 0;
+
   // general information
   unsigned m_sid;  // shader id
   unsigned m_tpc;  // texture processor cluster id (aka, node id when using
@@ -2516,7 +2625,7 @@ class shader_core_ctx : public core_t {
   std::bitset<MAX_THREAD_PER_SM> m_active_threads;
 
   // thread contexts
-  thread_ctx_t *m_threadState;
+  std::vector<thread_ctx_t *> m_threadState;
 
   // interconnect interface
   mem_fetch_interface *m_icnt;
@@ -2569,14 +2678,22 @@ class shader_core_ctx : public core_t {
   bool occupy_shader_resource_1block(kernel_info_t &kernel, bool occupy);
   void release_shader_resource_1block(unsigned hw_ctaid, kernel_info_t &kernel);
   int find_available_hwtid(unsigned int cta_size, bool occupy);
-
- private:
+  unsigned shader_inst;
   unsigned int m_occupied_n_threads;
   unsigned int m_occupied_shmem;
   unsigned int m_occupied_regs;
   unsigned int m_occupied_ctas;
+  unsigned int m_occupied_graphics_threads;
+  unsigned int m_occupied_graphics_shmem;
+  unsigned int m_occupied_graphics_regs;
+  unsigned int m_occupied_graphics_ctas;
+  kernel_info_t *m_running_graphics;
+  kernel_info_t *m_running_compute;
+
+ private:
   std::bitset<MAX_THREAD_PER_SM> m_occupied_hwtid;
   std::map<unsigned int, unsigned int> m_occupied_cta_to_hwtid;
+  std::vector<unsigned int> m_fu_active_cycle;
 };
 
 class exec_shader_core_ctx : public shader_core_ctx {
@@ -2651,15 +2768,24 @@ class simt_core_cluster {
                          unsigned &dl1_misses) const;
 
   void get_cache_stats(cache_stats &cs) const;
-  void get_L1I_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1D_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1C_sub_stats(struct cache_sub_stats &css) const;
-  void get_L1T_sub_stats(struct cache_sub_stats &css) const;
+  void get_unit_throughput(std::vector<unsigned> &aggregated);
+  void get_unit_throughput_visual(std::vector<unsigned> &aggregated);
+  void get_L1I_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1D_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1C_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void get_L1T_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const;
+  void update_cache_stats_size(unsigned kernel_id) {
+    for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
+      m_core[i]->update_cache_stats_size(kernel_id);
+    }
+  }
+  shader_core_ctx *get_core(unsigned id) const { return m_core[id]; }
 
   void get_icnt_stats(long &n_simt_to_mem, long &n_mem_to_simt) const;
   float get_current_occupancy(unsigned long long &active,
                               unsigned long long &total) const;
   virtual void create_shader_core_ctx() = 0;
+  unsigned get_cluster_id() const { return m_cluster_id; }
 
  protected:
   unsigned m_cluster_id;

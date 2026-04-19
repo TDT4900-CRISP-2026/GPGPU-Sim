@@ -51,7 +51,7 @@ void mcpat_cycle(const gpgpu_sim_config &config,
                  class gpgpu_sim_wrapper *wrapper,
                  class power_stat_t *power_stats, unsigned stat_sample_freq,
                  unsigned tot_cycle, unsigned cycle, unsigned tot_inst,
-                 unsigned inst, bool dvfs_enabled) {
+                 unsigned inst, bool dvfs_enabled, unsigned kernel_id) {
   static bool mcpat_init = true;
 
   if (mcpat_init) {  // If first cycle, don't have any power numbers yet
@@ -69,8 +69,8 @@ void mcpat_cycle(const gpgpu_sim_config &config,
         shdr_config->gpgpu_clock_gated_lanes, stat_sample_freq,
         stat_sample_freq, power_stats->get_total_inst(0),
         power_stats->get_total_int_inst(0), power_stats->get_total_fp_inst(0),
-        power_stats->get_l1d_read_accesses(0),
-        power_stats->get_l1d_write_accesses(0),
+        power_stats->get_l1d_read_accesses(0, kernel_id),
+        power_stats->get_l1d_write_accesses(0, kernel_id),
         power_stats->get_committed_inst(0));
 
     // Single RF for both int and fp ops
@@ -79,25 +79,26 @@ void mcpat_cycle(const gpgpu_sim_config &config,
                                power_stats->get_non_regfile_operands(0));
 
     // Instruction cache stats
-    wrapper->set_icache_power(power_stats->get_inst_c_hits(0),
-                              power_stats->get_inst_c_misses(0));
+    wrapper->set_icache_power(power_stats->get_inst_c_hits(0, kernel_id),
+                              power_stats->get_inst_c_misses(0, kernel_id));
 
     // Constant Cache, shared memory, texture cache
     wrapper->set_ccache_power(
         power_stats->get_const_accessess(0),
         0);  // assuming all HITS in constant cache for now
-    wrapper->set_tcache_power(power_stats->get_texture_c_hits(),
-                              power_stats->get_texture_c_misses());
+    wrapper->set_tcache_power(power_stats->get_texture_c_hits(kernel_id),
+                              power_stats->get_texture_c_misses(kernel_id));
     wrapper->set_shrd_mem_power(power_stats->get_shmem_access(0));
 
-    wrapper->set_l1cache_power(power_stats->get_l1d_read_hits(0),
-                               power_stats->get_l1d_read_misses(0),
-                               power_stats->get_l1d_write_hits(0),
-                               power_stats->get_l1d_write_misses(0));
+    wrapper->set_l1cache_power(power_stats->get_l1d_read_hits(0, kernel_id),
+                               power_stats->get_l1d_read_misses(0, kernel_id),
+                               power_stats->get_l1d_write_hits(0, kernel_id),
+                               power_stats->get_l1d_write_misses(0, kernel_id));
 
-    wrapper->set_l2cache_power(
-        power_stats->get_l2_read_hits(0), power_stats->get_l2_read_misses(0),
-        power_stats->get_l2_write_hits(0), power_stats->get_l2_write_misses(0));
+    wrapper->set_l2cache_power(power_stats->get_l2_read_hits(0, kernel_id),
+                               power_stats->get_l2_read_misses(0, kernel_id),
+                               power_stats->get_l2_write_hits(0, kernel_id),
+                               power_stats->get_l2_write_misses(0, kernel_id));
 
     float active_sms = (*power_stats->m_active_sms) / stat_sample_freq;
     float num_cores = shdr_config->num_shader();
@@ -223,14 +224,17 @@ bool parse_hw_file(char *hwpowerfile, bool find_target_kernel,
   return false;
 }
 
-void calculate_hw_mcpat(
-    const gpgpu_sim_config &config, const shader_core_config *shdr_config,
-    class gpgpu_sim_wrapper *wrapper, class power_stat_t *power_stats,
-    unsigned stat_sample_freq, unsigned tot_cycle, unsigned cycle,
-    unsigned tot_inst, unsigned inst, int power_simulation_mode,
-    bool dvfs_enabled, char *hwpowerfile, char *benchname,
-    std::string executed_kernelname,
-    const bool *accelwattch_hybrid_configuration, bool aggregate_power_stats) {
+void calculate_hw_mcpat(const gpgpu_sim_config &config,
+                        const shader_core_config *shdr_config,
+                        class gpgpu_sim_wrapper *wrapper,
+                        class power_stat_t *power_stats,
+                        unsigned stat_sample_freq, unsigned tot_cycle,
+                        unsigned cycle, unsigned tot_inst, unsigned inst,
+                        int power_simulation_mode, bool dvfs_enabled,
+                        char *hwpowerfile, char *benchname,
+                        std::string executed_kernelname,
+                        const bool *accelwattch_hybrid_configuration,
+                        bool aggregate_power_stats, unsigned kernel_id) {
   /* Reading HW data from CSV file */
 
   vector<string> hw_data;
@@ -269,20 +273,20 @@ void calculate_hw_mcpat(
 
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L1_RH]))
-    l1_read_hits =
-        power_stats->get_l1d_read_hits(1) - power_stats->l1r_hits_kernel;
+    l1_read_hits = power_stats->get_l1d_read_hits(1, kernel_id) -
+                   power_stats->l1r_hits_kernel;
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L1_RM]))
-    l1_read_misses =
-        power_stats->get_l1d_read_misses(1) - power_stats->l1r_misses_kernel;
+    l1_read_misses = power_stats->get_l1d_read_misses(1, kernel_id) -
+                     power_stats->l1r_misses_kernel;
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L1_WH]))
     l1_write_hits =
-        power_stats->get_l1d_write_hits(1) - power_stats->l1w_hits_kernel;
+        power_stats->get_l1d_write_hits(1, kernel_id) - power_stats->l1w_hits_kernel;
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L1_WM]))
-    l1_write_misses =
-        power_stats->get_l1d_write_misses(1) - power_stats->l1w_misses_kernel;
+    l1_write_misses = power_stats->get_l1d_write_misses(1, kernel_id) -
+                      power_stats->l1w_misses_kernel;
 
   if (aggregate_power_stats) {
     power_stats->tot_inst_execution += power_stats->get_total_inst(1);
@@ -316,8 +320,9 @@ void calculate_hw_mcpat(
   // Instruction cache stats -- activity factor set to 0 for Accelwattch HW and
   // Accelwattch Hybrid because no HW Perf Stats for instruction cache
   wrapper->set_icache_power(
-      power_stats->get_inst_c_hits(1) - power_stats->l1i_hits_kernel,
-      power_stats->get_inst_c_misses(1) - power_stats->l1i_misses_kernel);
+      power_stats->get_inst_c_hits(1, kernel_id) - power_stats->l1i_hits_kernel,
+      power_stats->get_inst_c_misses(1, kernel_id) -
+          power_stats->l1i_misses_kernel);
 
   // Constant Cache, shared memory, texture cache
   if ((power_simulation_mode == 2) &&
@@ -351,19 +356,19 @@ void calculate_hw_mcpat(
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L2_RH]))
     l2_read_hits =
-        power_stats->get_l2_read_hits(1) - power_stats->l2r_hits_kernel;
+        power_stats->get_l2_read_hits(1, kernel_id) - power_stats->l2r_hits_kernel;
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L2_RM]))
-    l2_read_misses =
-        power_stats->get_l2_read_misses(1) - power_stats->l2r_misses_kernel;
+    l2_read_misses = power_stats->get_l2_read_misses(1, kernel_id) -
+                     power_stats->l2r_misses_kernel;
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L2_WH]))
     l2_write_hits =
-        power_stats->get_l2_write_hits(1) - power_stats->l2w_hits_kernel;
+        power_stats->get_l2_write_hits(1, kernel_id) - power_stats->l2w_hits_kernel;
   if ((power_simulation_mode == 2) &&
       (accelwattch_hybrid_configuration[HW_L2_WM]))
-    l2_write_misses =
-        power_stats->get_l2_write_misses(1) - power_stats->l2w_misses_kernel;
+    l2_write_misses = power_stats->get_l2_write_misses(1, kernel_id) -
+                      power_stats->l2w_misses_kernel;
 
   wrapper->set_l2cache_power(l2_read_hits, l2_read_misses, l2_write_hits,
                              l2_write_misses);
@@ -546,21 +551,25 @@ void calculate_hw_mcpat(
   wrapper->power_metrics_calculations();
 
   wrapper->dump();
-  power_stats->l1r_hits_kernel = power_stats->get_l1d_read_hits(1);
-  power_stats->l1r_misses_kernel = power_stats->get_l1d_read_misses(1);
-  power_stats->l1w_hits_kernel = power_stats->get_l1d_write_hits(1);
-  power_stats->l1w_misses_kernel = power_stats->get_l1d_write_misses(1);
+  power_stats->l1r_hits_kernel = power_stats->get_l1d_read_hits(1, kernel_id);
+  power_stats->l1r_misses_kernel =
+      power_stats->get_l1d_read_misses(1, kernel_id);
+  power_stats->l1w_hits_kernel = power_stats->get_l1d_write_hits(1, kernel_id);
+  power_stats->l1w_misses_kernel =
+      power_stats->get_l1d_write_misses(1, kernel_id);
   power_stats->shared_accesses_kernel = power_stats->get_const_accessess(1);
   power_stats->cc_accesses_kernel = power_stats->get_shmem_access(1);
   power_stats->dram_rd_kernel = power_stats->get_dram_rd(1);
   power_stats->dram_wr_kernel = power_stats->get_dram_wr(1);
   power_stats->dram_pre_kernel = power_stats->get_dram_pre(1);
-  power_stats->l1i_hits_kernel = power_stats->get_inst_c_hits(1);
-  power_stats->l1i_misses_kernel = power_stats->get_inst_c_misses(1);
-  power_stats->l2r_hits_kernel = power_stats->get_l2_read_hits(1);
-  power_stats->l2r_misses_kernel = power_stats->get_l2_read_misses(1);
-  power_stats->l2w_hits_kernel = power_stats->get_l2_write_hits(1);
-  power_stats->l2w_misses_kernel = power_stats->get_l2_write_misses(1);
+  power_stats->l1i_hits_kernel = power_stats->get_inst_c_hits(1, kernel_id);
+  power_stats->l1i_misses_kernel = power_stats->get_inst_c_misses(1, kernel_id);
+  power_stats->l2r_hits_kernel = power_stats->get_l2_read_hits(1, kernel_id);
+  power_stats->l2r_misses_kernel =
+      power_stats->get_l2_read_misses(1, kernel_id);
+  power_stats->l2w_hits_kernel = power_stats->get_l2_write_hits(1, kernel_id);
+  power_stats->l2w_misses_kernel =
+      power_stats->get_l2_write_misses(1, kernel_id);
   power_stats->noc_tr_kernel = power_stats->get_icnt_simt_to_mem(1);
   power_stats->noc_rc_kernel = power_stats->get_icnt_mem_to_simt(1);
 

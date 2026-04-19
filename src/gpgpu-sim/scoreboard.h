@@ -45,10 +45,20 @@ class Scoreboard {
   void releaseRegisters(const warp_inst_t *inst);
   void releaseRegister(unsigned wid, unsigned regnum);
 
-  bool checkCollision(unsigned wid, const inst_t *inst) const;
+  bool checkCollision(unsigned wid, const inst_t *inst, unsigned &mem_ins, unsigned &com_ins) const;
+  /**
+   * @brief Checks if there are registers used by the warp which have not been written to yet.
+   *
+   * @param wid warp ID
+   * @return
+   *  - `true` if there exists pending writes
+   *
+   * - `false` otherwise
+   */
   bool pendingWrites(unsigned wid) const;
   void printContents() const;
-  const bool islongop(unsigned warp_id, unsigned regnum);
+  const bool islongop(unsigned warp_id, unsigned regnum) const;
+  bool pendingLoads(unsigned wid) const;
 
  private:
   void reserveRegister(unsigned wid, unsigned regnum);

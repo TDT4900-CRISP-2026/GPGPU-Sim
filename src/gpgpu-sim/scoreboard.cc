@@ -76,7 +76,7 @@ void Scoreboard::releaseRegister(unsigned wid, unsigned regnum) {
   reg_table[wid].erase(regnum);
 }
 
-const bool Scoreboard::islongop(unsigned warp_id, unsigned regnum) {
+const bool Scoreboard::islongop(unsigned warp_id, unsigned regnum) const {
   return longopregs[warp_id].find(regnum) != longopregs[warp_id].end();
 }
 
@@ -125,9 +125,13 @@ void Scoreboard::releaseRegisters(const class warp_inst_t* inst) {
  * @return
  * true if WAW or RAW hazard (no WAR since in-order issue)
  **/
-bool Scoreboard::checkCollision(unsigned wid, const class inst_t* inst) const {
+bool Scoreboard::checkCollision(unsigned wid, const class inst_t* inst, unsigned &mem_ins, unsigned &com_ins) const {
+
+  bool is_collision = false;
+
   // Get list of all input and output registers
   std::set<int> inst_regs;
+  std::set<int> inst_regs_2;
 
   for (unsigned iii = 0; iii < inst->outcount; iii++)
     inst_regs.insert(inst->out[iii]);
@@ -136,19 +140,35 @@ bool Scoreboard::checkCollision(unsigned wid, const class inst_t* inst) const {
     inst_regs.insert(inst->in[jjj]);
 
   if (inst->pred > 0) inst_regs.insert(inst->pred);
-  if (inst->ar1 > 0) inst_regs.insert(inst->ar1);
-  if (inst->ar2 > 0) inst_regs.insert(inst->ar2);
+  if (inst->ar1 > 0)  inst_regs_2.insert(inst->ar1);
+  if (inst->ar2 > 0)  inst_regs_2.insert(inst->ar2);
 
   // Check for collision, get the intersection of reserved registers and
   // instruction registers
   std::set<int>::const_iterator it2;
-  for (it2 = inst_regs.begin(); it2 != inst_regs.end(); it2++)
+
+  for (it2 = inst_regs.begin(); it2 != inst_regs.end(); it2++) {
     if (reg_table[wid].find(*it2) != reg_table[wid].end()) {
-      return true;
+      if (islongop(wid, *it2))
+        mem_ins++;
+      else
+        com_ins++;
+      is_collision = true;
     }
-  return false;
+  }
+
+  for (it2 = inst_regs_2.begin(); it2 != inst_regs_2.end(); it2++) {
+    if (reg_table[wid].find(*it2) != reg_table[wid].end()) {
+      is_collision = true;
+    }
+  }
+  return is_collision;
 }
 
 bool Scoreboard::pendingWrites(unsigned wid) const {
   return !reg_table[wid].empty();
+}
+
+bool Scoreboard::pendingLoads(unsigned wid) const {
+  return !reg_table[wid].empty() && !longopregs[wid].empty();
 }

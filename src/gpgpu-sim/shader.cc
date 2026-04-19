@@ -1,8 +1,8 @@
 // Copyright (c) 2009-2021, Tor M. Aamodt, Wilson W.L. Fung, Ali Bakhoda,
-// George L. Yuan, Andrew Turner, Inderpreet Singh, Vijay Kandiah, Nikos
-// Hardavellas, Mahmoud Khairy, Junrui Pan, Timothy G. Rogers The University of
-// British Columbia, Northwestern University, Purdue University All rights
-// reserved.
+// George L. Yuan, Andrew Turner, Inderpreet Singh, Vijay Kandiah, Nikos Hardavellas,
+// Mahmoud Khairy, Junrui Pan, Timothy G. Rogers
+// The University of British Columbia, Northwestern University, Purdue University
+// All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
@@ -34,6 +34,8 @@
 #include <float.h>
 #include <limits.h>
 #include <string.h>
+#include <cassert>
+#include <cstddef>
 #include "../../libcuda/gpgpu_context.h"
 #include "../cuda-sim/cuda-sim.h"
 #include "../cuda-sim/ptx-stats.h"
@@ -57,11 +59,12 @@
 
 mem_fetch *shader_core_mem_fetch_allocator::alloc(
     new_addr_type addr, mem_access_type type, unsigned size, bool wr,
-    unsigned long long cycle, unsigned long long streamID) const {
+    unsigned long long cycle) const {
+      assert(0);
   mem_access_t access(type, addr, size, wr, m_memory_config->gpgpu_ctx);
-  mem_fetch *mf = new mem_fetch(
-      access, NULL, streamID, wr ? WRITE_PACKET_SIZE : READ_PACKET_SIZE, -1,
-      m_core_id, m_cluster_id, m_memory_config, cycle);
+  mem_fetch *mf =
+      new mem_fetch(access, NULL, wr ? WRITE_PACKET_SIZE : READ_PACKET_SIZE, -1,
+                    m_core_id, m_cluster_id, m_memory_config, cycle, -1);
   return mf;
 }
 
@@ -69,13 +72,13 @@ mem_fetch *shader_core_mem_fetch_allocator::alloc(
     new_addr_type addr, mem_access_type type, const active_mask_t &active_mask,
     const mem_access_byte_mask_t &byte_mask,
     const mem_access_sector_mask_t &sector_mask, unsigned size, bool wr,
-    unsigned long long cycle, unsigned wid, unsigned sid, unsigned tpc,
-    mem_fetch *original_mf, unsigned long long streamID) const {
+    unsigned long long cycle, unsigned kernel_uid, unsigned wid, unsigned sid,
+    unsigned tpc, mem_fetch *original_mf) const {
   mem_access_t access(type, addr, size, wr, active_mask, byte_mask, sector_mask,
                       m_memory_config->gpgpu_ctx);
   mem_fetch *mf = new mem_fetch(
-      access, NULL, streamID, wr ? WRITE_PACKET_SIZE : READ_PACKET_SIZE, wid,
-      m_core_id, m_cluster_id, m_memory_config, cycle, original_mf);
+      access, NULL, wr ? WRITE_PACKET_SIZE : READ_PACKET_SIZE, wid, m_core_id,
+      m_cluster_id, m_memory_config, cycle, kernel_uid, original_mf);
   return mf;
 }
 /////////////////////////////////////////////////////////////////////////////
@@ -148,8 +151,6 @@ void shader_core_ctx::create_front_pipeline() {
     }
   }
 
-  m_threadState = (thread_ctx_t *)calloc(sizeof(thread_ctx_t),
-                                         m_config->n_thread_per_shader);
 
   m_not_completed = 0;
   m_active_threads.reset();
@@ -157,8 +158,9 @@ void shader_core_ctx::create_front_pipeline() {
   for (unsigned i = 0; i < MAX_CTA_PER_SHADER; i++) m_cta_status[i] = 0;
   for (unsigned i = 0; i < m_config->n_thread_per_shader; i++) {
     m_thread[i] = NULL;
-    m_threadState[i].m_cta_id = -1;
-    m_threadState[i].m_active = false;
+    m_threadState.push_back(new thread_ctx_t());
+    m_threadState[i]->m_cta_id = -1;
+    m_threadState[i]->m_active = false;
   }
 
   // m_icnt = new shader_memory_interface(this,cluster);
@@ -181,7 +183,7 @@ void shader_core_ctx::create_front_pipeline() {
   snprintf(name, STRSIZE, "L1I_%03d", m_sid);
   m_L1I = new read_only_cache(name, m_config->m_L1I_config, m_sid,
                               get_shader_instruction_cache_id(), m_icnt,
-                              IN_L1I_MISS_QUEUE, OTHER_GPU_CACHE, m_gpu);
+                              IN_L1I_MISS_QUEUE, m_gpu);
 }
 
 void shader_core_ctx::create_schedulers() {
@@ -191,16 +193,23 @@ void shader_core_ctx::create_schedulers() {
   // must currently occur after all inputs have been initialized.
   std::string sched_config = m_config->gpgpu_scheduler_string;
   const concrete_scheduler scheduler =
-      sched_config.find("lrr") != std::string::npos ? CONCRETE_SCHEDULER_LRR
-      : sched_config.find("two_level_active") != std::string::npos
-          ? CONCRETE_SCHEDULER_TWO_LEVEL_ACTIVE
-      : sched_config.find("gto") != std::string::npos ? CONCRETE_SCHEDULER_GTO
-      : sched_config.find("rrr") != std::string::npos ? CONCRETE_SCHEDULER_RRR
-      : sched_config.find("old") != std::string::npos
-          ? CONCRETE_SCHEDULER_OLDEST_FIRST
-      : sched_config.find("warp_limiting") != std::string::npos
-          ? CONCRETE_SCHEDULER_WARP_LIMITING
-          : NUM_CONCRETE_SCHEDULERS;
+      sched_config.find("lrr") != std::string::npos
+          ? CONCRETE_SCHEDULER_LRR
+          : sched_config.find("two_level_active") != std::string::npos
+                ? CONCRETE_SCHEDULER_TWO_LEVEL_ACTIVE
+                : sched_config.find("gto") != std::string::npos
+                      ? CONCRETE_SCHEDULER_GTO
+                      : sched_config.find("rrr") != std::string::npos
+                            ? CONCRETE_SCHEDULER_RRR
+                      : sched_config.find("old") != std::string::npos
+                            ? CONCRETE_SCHEDULER_OLDEST_FIRST
+                            : sched_config.find("warp_limiting") !=
+                                      std::string::npos
+                                  ? CONCRETE_SCHEDULER_WARP_LIMITING
+                                  : sched_config.find("best") !=
+                                  std::string::npos
+                                  ? CONCRETE_SCHEDULER_BEST
+                                  : NUM_CONCRETE_SCHEDULERS;
   assert(scheduler != NUM_CONCRETE_SCHEDULERS);
 
   for (unsigned i = 0; i < m_config->gpgpu_num_sched_per_core; i++) {
@@ -252,6 +261,14 @@ void shader_core_ctx::create_schedulers() {
             &m_pipeline_reg[ID_OC_SFU], &m_pipeline_reg[ID_OC_INT],
             &m_pipeline_reg[ID_OC_TENSOR_CORE], m_specilized_dispatch_reg,
             &m_pipeline_reg[ID_OC_MEM], i, m_config->gpgpu_scheduler_string));
+        break;
+      case CONCRETE_SCHEDULER_BEST:
+        schedulers.push_back(new best_scheduler(
+            m_stats, this, m_scoreboard, m_simt_stack, &m_warp,
+            &m_pipeline_reg[ID_OC_SP], &m_pipeline_reg[ID_OC_DP],
+            &m_pipeline_reg[ID_OC_SFU], &m_pipeline_reg[ID_OC_INT],
+            &m_pipeline_reg[ID_OC_TENSOR_CORE], m_specilized_dispatch_reg,
+            &m_pipeline_reg[ID_OC_MEM], i));
         break;
       default:
         abort();
@@ -458,6 +475,7 @@ void shader_core_ctx::create_exec_pipeline() {
   assert(m_num_function_units == m_fu.size() and
          m_fu.size() == m_dispatch_port.size() and
          m_fu.size() == m_issue_port.size());
+  m_fu_active_cycle.resize(m_num_function_units, 0);
 
   // there are as many result buses as the width of the EX_WB stage
   num_result_bus = m_config->pipe_widths[EX_WB];
@@ -499,8 +517,12 @@ shader_core_ctx::shader_core_ctx(class gpgpu_sim *gpu,
   m_occupied_shmem = 0;
   m_occupied_regs = 0;
   m_occupied_ctas = 0;
+  m_occupied_graphics_threads = 0;
   m_occupied_hwtid.reset();
   m_occupied_cta_to_hwtid.clear();
+  shader_inst = 0;
+  m_running_graphics = NULL;
+  m_running_compute = NULL;
 }
 
 void shader_core_ctx::reinit(unsigned start_thread, unsigned end_thread,
@@ -514,13 +536,17 @@ void shader_core_ctx::reinit(unsigned start_thread, unsigned end_thread,
     m_occupied_shmem = 0;
     m_occupied_regs = 0;
     m_occupied_ctas = 0;
+    m_occupied_graphics_threads = 0;
+    m_occupied_graphics_shmem = 0;
+    m_occupied_graphics_regs = 0;
+    m_occupied_graphics_ctas = 0;
     m_occupied_hwtid.reset();
     m_occupied_cta_to_hwtid.clear();
     m_active_warps = 0;
   }
   for (unsigned i = start_thread; i < end_thread; i++) {
-    m_threadState[i].n_insn = 0;
-    m_threadState[i].m_cta_id = -1;
+    m_threadState[i]->n_insn = 0;
+    m_threadState[i]->m_cta_id = -1;
   }
   for (unsigned i = start_thread / m_config->warp_size;
        i < end_thread / m_config->warp_size; ++i) {
@@ -570,8 +596,7 @@ void shader_core_ctx::init_warps(unsigned cta_id, unsigned start_thread,
         start_pc = pc;
       }
 
-      m_warp[i]->init(start_pc, cta_id, i, active_threads, m_dynamic_warp_id,
-                      kernel.get_streamID());
+      m_warp[i]->init(start_pc, cta_id, ctaid, i, active_threads, m_dynamic_warp_id, kernel.is_graphic_kernel);
       ++m_dynamic_warp_id;
       m_not_completed += n_active;
       ++m_active_warps;
@@ -622,6 +647,7 @@ void shader_core_stats::print(FILE *fout) const {
     thread_icount_uarch += m_num_sim_insn[i];
     warp_icount_uarch += m_num_sim_winsn[i];
   }
+
   fprintf(fout, "gpgpu_n_tot_thrd_icount = %lld\n", thread_icount_uarch);
   fprintf(fout, "gpgpu_n_tot_w_icount = %lld\n", warp_icount_uarch);
 
@@ -720,8 +746,15 @@ void shader_core_stats::print(FILE *fout) const {
   // "gpgpu_stall_shd_mem[l_mem_ld][wb_rsrv_fail] = %d\n",
   // gpu_stall_shd_mem_breakdown[L_MEM_ST][WB_CACHE_RSRV_FAIL]);
 
-  fprintf(fout, "gpu_reg_bank_conflict_stalls = %d\n",
-          gpu_reg_bank_conflict_stalls);
+  fprintf(fout, "gpu_reg_bank_conflict_stalls = %d\n", gpu_reg_bank_conflict_stalls);
+
+  //#ifdef GCSTACK_DEBUG
+    fprintf(fout, "\n\n============ GCStack Debug Info ============\n\n");
+    fprintf(fout, "m_kernel_exists = %llu cycles\n", cycles_where_m_kernel_exists);
+    fprintf(fout, "m_kernel_is_null = %llu cycles\n", cycles_where_m_kernel_is_null);
+    fprintf(fout, "n_warp_slots = %zu\n", n_warp_slots);
+    fprintf(fout, "\n\n=============================================\n\n");
+  //#endif
 
   fprintf(fout, "Warp Occupancy Distribution:\n");
   fprintf(fout, "Stall:%d\t", shader_cycle_distro[2]);
@@ -941,27 +974,24 @@ void shader_core_ctx::fetch() {
       // already waiting on a cache miss and get next 1-2 instructions from
       // i-cache...
       for (unsigned i = 0; i < m_config->max_warps_per_shader; i++) {
-        unsigned warp_id =
-            (m_last_warp_fetched + 1 + i) % m_config->max_warps_per_shader;
+        unsigned warp_id = (m_last_warp_fetched + 1 + i) % m_config->max_warps_per_shader;
+        shd_warp_t* warp = m_warp[warp_id];
 
-        // this code checks if this warp has finished executing and can be
-        // reclaimed
-        if (m_warp[warp_id]->hardware_done() &&
-            !m_scoreboard->pendingWrites(warp_id) &&
-            !m_warp[warp_id]->done_exit()) {
+        // this code checks if this warp has finished executing and can be reclaimed
+        if (
+          warp->hardware_done() &&
+          !m_scoreboard->pendingWrites(warp_id) &&
+          !warp->done_exit())
+        {
           bool did_exit = false;
           for (unsigned t = 0; t < m_config->warp_size; t++) {
             unsigned tid = warp_id * m_config->warp_size + t;
-            if (m_threadState[tid].m_active == true) {
-              m_threadState[tid].m_active = false;
-              unsigned cta_id = m_warp[warp_id]->get_cta_id();
-              if (m_thread[tid] == NULL) {
-                register_cta_thread_exit(cta_id,
-                                         m_warp[warp_id]->get_kernel_info());
-              } else {
-                register_cta_thread_exit(cta_id,
-                                         &(m_thread[tid]->get_kernel()));
-              }
+            if (m_threadState[tid]->m_active == true) {
+              m_threadState[tid]->m_active = false;
+              unsigned cta_id =warp->get_cta_id();
+              unsigned kernelcta_id = warp->get_kernelcta_id();
+              kernel_info_t* kernel = (m_thread[tid] == NULL) ? warp->get_kernel_info() : &(m_thread[tid]->get_kernel());
+              register_cta_thread_exit(cta_id, kernelcta_id, kernel);
               m_not_completed -= 1;
               m_active_threads.reset(tid);
               did_exit = true;
@@ -991,7 +1021,8 @@ void shader_core_ctx::fetch() {
           mem_fetch *mf = new mem_fetch(
               acc, NULL, m_warp[warp_id]->get_streamID(), READ_PACKET_SIZE,
               warp_id, m_sid, m_tpc, m_memory_config,
-              m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle);
+              m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle,
+              m_warp[warp_id]->get_kernel_info()->get_uid());
           std::list<cache_event> events;
           enum cache_request_status status;
           if (m_config->perfect_inst_const_cache) {
@@ -1125,20 +1156,6 @@ void shader_core_ctx::issue_warp(register_set &pipe_reg_set,
   m_warp[warp_id]->set_next_pc(next_inst->pc + next_inst->isize);
 }
 
-void shader_core_ctx::issue() {
-  // Ensure fair round robin issu between schedulers
-  unsigned j;
-  for (unsigned i = 0; i < schedulers.size(); i++) {
-    j = (Issue_Prio + i) % schedulers.size();
-    schedulers[j]->cycle();
-  }
-  Issue_Prio = (Issue_Prio + 1) % schedulers.size();
-
-  // really is issue;
-  // for (unsigned i = 0; i < schedulers.size(); i++) {
-  //    schedulers[i]->cycle();
-  //}
-}
 
 shd_warp_t &scheduler_unit::warp(int i) { return *((*m_warp)[i]); }
 
@@ -1193,9 +1210,8 @@ void scheduler_unit::order_rrr(
   if (m_num_issued_last_cycle > 0 || warp(m_current_turn_warp).done_exit() ||
       warp(m_current_turn_warp).waiting()) {
     std::vector<shd_warp_t *>::const_iterator iter =
-        (last_issued_from_input == input_list.end())
-            ? input_list.begin()
-            : last_issued_from_input + 1;
+      (last_issued_from_input == input_list.end()) ?
+        input_list.begin() : last_issued_from_input + 1;
     for (unsigned count = 0; count < num_warps_to_add; ++iter, ++count) {
       if (iter == input_list.end()) {
         iter = input_list.begin();
@@ -1256,52 +1272,122 @@ void scheduler_unit::order_by_priority(
   }
 }
 
+
+
+
+// fGCStack
+void shader_core_ctx::issue() {
+
+  kernel_info_t* kernel = m_gpu->kernel_lookup(kernel_uid);
+
+  // Ensure fair round robin issu between schedulers
+  unsigned j;
+  std::size_t n_schedulers = schedulers.size();
+  if (m_stats->n_warp_slots == 0) m_stats->n_warp_slots = (std::size_t)(m_config->max_warps_per_shader / m_stats->n_schedulers);
+  for (unsigned i = 0; i < n_schedulers; i++) {
+    j = (Issue_Prio + i) % n_schedulers;
+    schedulers[j]->cycle();
+  }
+  Issue_Prio = (Issue_Prio + 1) % n_schedulers;
+}
+
+
+// fGCStack
 void scheduler_unit::cycle() {
+
+  kernel_info_t *m_kernel = m_shader->m_gpu->kernel_lookup(m_shader->kernel_uid);
+
+  if (m_kernel) m_kernel->gcstack_issue = GCSTACK_ISSUE{};
+
   SCHED_DPRINTF("scheduler_unit::cycle()\n");
-  bool valid_inst =
-      false;  // there was one warp with a valid instruction to issue (didn't
-              // require flush due to control hazard)
-  bool ready_inst = false;   // of the valid instructions, there was one not
-                             // waiting for pending register writes
-  bool issued_inst = false;  // of these we issued one
+
+  bool valid_inst  = false;   // there was one warp with a valid instruction to issue (didn't require flush due to control hazard)
+  bool ready_inst  = false;   // of the valid instructions, there was one not waiting for pending register writes
+  bool issued_inst = false;   // of these we issued one
+
+  std::vector<GCSTACK> stall_events = std::vector<GCSTACK>();
+
+  unsigned sc_mem = 0;
+  unsigned sc_com = 0;
+
 
   order_warps();
-  for (std::vector<shd_warp_t *>::const_iterator iter =
-           m_next_cycle_prioritized_warps.begin();
-       iter != m_next_cycle_prioritized_warps.end(); iter++) {
-    // Don't consider warps that are not yet valid
-    if ((*iter) == NULL || (*iter)->done_exit()) {
+
+  std::vector<shd_warp_t *>::const_iterator iter;
+
+  for (iter = m_next_cycle_prioritized_warps.begin(); iter != m_next_cycle_prioritized_warps.end(); iter++) {
+
+    GCSTACK stall_cause = GCSTACK::NO_STALL;
+
+    // Don't consider warps that doesn't exist
+    if ((*iter) == NULL) {
+      stall_cause = GCSTACK::IDLE_WARP;
+      stall_events.push_back(stall_cause);
       continue;
     }
-    SCHED_DPRINTF("Testing (warp_id %u, dynamic_warp_id %u)\n",
-                  (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
-    unsigned warp_id = (*iter)->get_warp_id();
+
+    // Don't consider warps that are not yet valid
+    if ((*iter)->done_exit()) {
+      stall_cause = GCSTACK::FINISHED_EXECUTION;  // Warp has not been re-initialized yet.
+      stall_events.push_back(stall_cause);
+      continue;
+    }
+
+    SCHED_DPRINTF(
+      "Testing (warp_id %u, dynamic_warp_id %u, kernel_uid %u)\n",
+      (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id(), (*iter)->get_kernel_info()->get_uid()
+    );
+    unsigned warp_id         = (*iter)->get_warp_id();
+    unsigned dynamic_warp_id = (*iter)->get_dynamic_warp_id();
     unsigned checked = 0;
-    unsigned issued = 0;
+    unsigned issued  = 0;
+    unsigned max_issue   = m_shader->m_config->gpgpu_max_insn_issue_per_warp;
+    bool diff_exec_units = m_shader->m_config->gpgpu_dual_issue_diff_exec_units;  // In tis mode, we only allow dual issue to diff execution units (as in Maxwell and Pascal)
     exec_unit_type_t previous_issued_inst_exec_type = exec_unit_type_t::NONE;
-    unsigned max_issue = m_shader->m_config->gpgpu_max_insn_issue_per_warp;
-    bool diff_exec_units =
-        m_shader->m_config
-            ->gpgpu_dual_issue_diff_exec_units;  // In tis mode, we only allow
-                                                 // dual issue to diff execution
-                                                 // units (as in Maxwell and
-                                                 // Pascal)
 
-    if (warp(warp_id).ibuffer_empty())
+    bool is_ibuffer_empty = warp(warp_id).ibuffer_empty();
+
+    if (is_ibuffer_empty) {
+      stall_cause = GCSTACK::EMPTY_IBUFFER;
       SCHED_DPRINTF(
-          "Warp (warp_id %u, dynamic_warp_id %u) fails as ibuffer_empty\n",
-          (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
+        "Warp (warp_id %u, dynamic_warp_id %u) fails as ibuffer_empty\n",
+        (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
+      );
+    }
 
-    if (warp(warp_id).waiting())
+    if (warp(warp_id).waiting()) {
+      bool threads_completed = warp(warp_id).functional_done();
+      // Todo: Skal vi ha med dette?
+      // if (threads_completed) {
+      //   bool stores_done = warp(warp_id).stores_done();
+      //   bool pending_writes = m_scoreboard->pendingWrites(warp_id);
+      //   bool pending_loads = m_scoreboard->pendingLoads(warp_id);
+
+      //   if (!stores_done) stall_cause  = GCSTACK::MEMORY_OPERATION;
+      //   else if (pending_loads) stall_cause = GCSTACK::MEMORY_OPERATION;
+      //   else stall_cause = GCSTACK::LONG_COMPUTATION;
+      // }
+      stall_cause = threads_completed ? GCSTACK::LAST_INSTRUCTION : GCSTACK::SYNCHRONIZATION; // Last instruction may not have been fully processed yet.
+
       SCHED_DPRINTF(
-          "Warp (warp_id %u, dynamic_warp_id %u) fails as waiting for "
-          "barrier\n",
-          (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
+        "Warp (warp_id %u, dynamic_warp_id %u) fails as waiting for "
+        "barrier\n", (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
+      );
+    }
 
-    while (!warp(warp_id).waiting() && !warp(warp_id).ibuffer_empty() &&
-           (checked < max_issue) && (checked <= issued) &&
-           (issued < max_issue)) {
+
+
+    while (
+      !warp(warp_id).waiting() &&
+      !warp(warp_id).ibuffer_empty() &&
+      (checked < max_issue) &&
+      (checked <= issued) &&
+      (issued < max_issue))
+    {
+
+
       const warp_inst_t *pI = warp(warp_id).ibuffer_next_inst();
+
       // Jin: handle cdp latency;
       if (pI && pI->m_is_cdp && warp(warp_id).m_cdp_latency > 0) {
         assert(warp(warp_id).m_cdp_dummy);
@@ -1313,44 +1399,57 @@ void scheduler_unit::cycle() {
       bool warp_inst_issued = false;
       unsigned pc, rpc;
       m_shader->get_pdom_stack_top_info(warp_id, pI, &pc, &rpc);
+
       SCHED_DPRINTF(
-          "Warp (warp_id %u, dynamic_warp_id %u) has valid instruction (%s)\n",
-          (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id(),
-          m_shader->m_config->gpgpu_ctx->func_sim->ptx_get_insn_str(pc)
-              .c_str());
+        "Warp (warp_id %u, dynamic_warp_id %u) has valid instruction (%s)\n",
+        (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id(),
+        m_shader->m_config->gpgpu_ctx->func_sim->ptx_get_insn_str(pc).c_str()
+      );
+
+
       if (pI) {
         assert(valid);
+
         if (pc != pI->pc) {
+
           SCHED_DPRINTF(
-              "Warp (warp_id %u, dynamic_warp_id %u) control hazard "
-              "instruction flush\n",
-              (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
+            "Warp (warp_id %u, dynamic_warp_id %u) control hazard "
+            "instruction flush\n",
+            (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
+          );
+
           // control hazard
+          stall_cause = GCSTACK::CONTROL_HAZARD;
           warp(warp_id).set_next_pc(pc);
           warp(warp_id).ibuffer_flush();
+
         } else {
           valid_inst = true;
-          if (!m_scoreboard->checkCollision(warp_id, pI)) {
+          bool collision_in_scoreboard = m_scoreboard->checkCollision(warp_id, pI, sc_mem, sc_com);
+
+          if (!collision_in_scoreboard) {
             SCHED_DPRINTF(
-                "Warp (warp_id %u, dynamic_warp_id %u) passes scoreboard\n",
-                (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
+              "Warp (warp_id %u, dynamic_warp_id %u) passes scoreboard\n",
+              (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
+            );
+
             ready_inst = true;
 
-            const active_mask_t &active_mask =
-                m_shader->get_active_mask(warp_id, pI);
+            const active_mask_t &active_mask = m_shader->get_active_mask(warp_id, pI);
 
             assert(warp(warp_id).inst_in_pipeline());
 
-            if ((pI->op == LOAD_OP) || (pI->op == STORE_OP) ||
-                (pI->op == MEMORY_BARRIER_OP) ||
-                (pI->op == TENSOR_CORE_LOAD_OP) ||
-                (pI->op == TENSOR_CORE_STORE_OP)) {
-              if (m_mem_out->has_free(m_shader->m_config->sub_core_model,
-                                      m_id) &&
-                  (!diff_exec_units ||
-                   previous_issued_inst_exec_type != exec_unit_type_t::MEM)) {
-                m_shader->issue_warp(*m_mem_out, pI, active_mask, warp_id,
-                                     m_id);
+            if (
+              (pI->op == LOAD_OP) ||
+              (pI->op == STORE_OP) ||
+              (pI->op == MEMORY_BARRIER_OP) ||
+              (pI->op == TENSOR_CORE_LOAD_OP) ||
+              (pI->op == TENSOR_CORE_STORE_OP))
+            {
+              if (m_mem_out->has_free(m_shader->m_config->sub_core_model,m_id) &&
+                (!diff_exec_units || previous_issued_inst_exec_type != exec_unit_type_t::MEM))
+              {
+                m_shader->issue_warp(*m_mem_out, pI, active_mask, warp_id,m_id);
                 issued++;
                 issued_inst = true;
                 warp_inst_issued = true;
@@ -1358,53 +1457,51 @@ void scheduler_unit::cycle() {
               }
             } else {
               // This code need to be refactored
-              if (pI->op != TENSOR_CORE_OP && pI->op != SFU_OP &&
-                  pI->op != DP_OP && !(pI->op >= SPEC_UNIT_START_ID)) {
+              if (
+                pI->op != TENSOR_CORE_OP &&
+                pI->op != SFU_OP &&
+                pI->op != DP_OP &&
+                !(pI->op >= SPEC_UNIT_START_ID))
+              {
                 bool execute_on_SP = false;
                 bool execute_on_INT = false;
 
-                bool sp_pipe_avail =
-                    (m_shader->m_config->gpgpu_num_sp_units > 0) &&
-                    m_sp_out->has_free(m_shader->m_config->sub_core_model,
-                                       m_id);
-                bool int_pipe_avail =
-                    (m_shader->m_config->gpgpu_num_int_units > 0) &&
-                    m_int_out->has_free(m_shader->m_config->sub_core_model,
-                                        m_id);
+                bool sp_pipe_avail  = (m_shader->m_config->gpgpu_num_sp_units > 0)  && m_sp_out->has_free( m_shader->m_config->sub_core_model,m_id);
+                bool int_pipe_avail = (m_shader->m_config->gpgpu_num_int_units > 0) && m_int_out->has_free(m_shader->m_config->sub_core_model,m_id);
 
                 // if INT unit pipline exist, then execute ALU and INT
                 // operations on INT unit and SP-FPU on SP unit (like in Volta)
                 // if INT unit pipline does not exist, then execute all ALU, INT
                 // and SP operations on SP unit (as in Fermi, Pascal GPUs)
-                if (m_shader->m_config->gpgpu_num_int_units > 0 &&
-                    int_pipe_avail && pI->op != SP_OP &&
-                    !(diff_exec_units &&
-                      previous_issued_inst_exec_type == exec_unit_type_t::INT))
+                if (
+                  m_shader->m_config->gpgpu_num_int_units > 0 &&
+                  int_pipe_avail &&
+                  pI->op != SP_OP &&
+                  !(diff_exec_units && previous_issued_inst_exec_type == exec_unit_type_t::INT))
+                {
                   execute_on_INT = true;
-                else if (sp_pipe_avail &&
-                         (m_shader->m_config->gpgpu_num_int_units == 0 ||
-                          (m_shader->m_config->gpgpu_num_int_units > 0 &&
-                           pI->op == SP_OP)) &&
-                         !(diff_exec_units && previous_issued_inst_exec_type ==
-                                                  exec_unit_type_t::SP))
+                }
+
+                else if (
+                  sp_pipe_avail &&
+                  (m_shader->m_config->gpgpu_num_int_units == 0 ||
+                  (m_shader->m_config->gpgpu_num_int_units > 0 && pI->op == SP_OP)) &&
+                  !(diff_exec_units && previous_issued_inst_exec_type == exec_unit_type_t::SP))
+                {
                   execute_on_SP = true;
+                }
 
                 if (execute_on_INT || execute_on_SP) {
                   // Jin: special for CDP api
                   if (pI->m_is_cdp && !warp(warp_id).m_cdp_dummy) {
                     assert(warp(warp_id).m_cdp_latency == 0);
 
-                    if (pI->m_is_cdp == 1)
-                      warp(warp_id).m_cdp_latency =
-                          m_shader->m_config->gpgpu_ctx->func_sim
-                              ->cdp_latency[pI->m_is_cdp - 1];
-                    else  // cudaLaunchDeviceV2 and cudaGetParameterBufferV2
-                      warp(warp_id).m_cdp_latency =
-                          m_shader->m_config->gpgpu_ctx->func_sim
-                              ->cdp_latency[pI->m_is_cdp - 1] +
-                          m_shader->m_config->gpgpu_ctx->func_sim
-                                  ->cdp_latency[pI->m_is_cdp] *
-                              active_mask.count();
+                    if (pI->m_is_cdp == 1) {
+                      warp(warp_id).m_cdp_latency = m_shader->m_config->gpgpu_ctx->func_sim->cdp_latency[pI->m_is_cdp - 1];
+                    }else { // cudaLaunchDeviceV2 and cudaGetParameterBufferV2
+                      warp(warp_id).m_cdp_latency = m_shader->m_config->gpgpu_ctx->func_sim->cdp_latency[pI->m_is_cdp - 1] +
+                        m_shader->m_config->gpgpu_ctx->func_sim->cdp_latency[pI->m_is_cdp] * active_mask.count();
+                    }
                     warp(warp_id).m_cdp_dummy = true;
                     break;
                   } else if (pI->m_is_cdp && warp(warp_id).m_cdp_dummy) {
@@ -1414,32 +1511,28 @@ void scheduler_unit::cycle() {
                 }
 
                 if (execute_on_SP) {
-                  m_shader->issue_warp(*m_sp_out, pI, active_mask, warp_id,
-                                       m_id);
+                  m_shader->issue_warp(*m_sp_out, pI, active_mask, warp_id, m_id);
                   issued++;
                   issued_inst = true;
                   warp_inst_issued = true;
                   previous_issued_inst_exec_type = exec_unit_type_t::SP;
                 } else if (execute_on_INT) {
-                  m_shader->issue_warp(*m_int_out, pI, active_mask, warp_id,
-                                       m_id);
+                  m_shader->issue_warp(*m_int_out, pI, active_mask, warp_id, m_id);
                   issued++;
                   issued_inst = true;
                   warp_inst_issued = true;
                   previous_issued_inst_exec_type = exec_unit_type_t::INT;
                 }
-              } else if ((m_shader->m_config->gpgpu_num_dp_units > 0) &&
-                         (pI->op == DP_OP) &&
-                         !(diff_exec_units && previous_issued_inst_exec_type ==
-                                                  exec_unit_type_t::DP)) {
-                bool dp_pipe_avail =
-                    (m_shader->m_config->gpgpu_num_dp_units > 0) &&
-                    m_dp_out->has_free(m_shader->m_config->sub_core_model,
-                                       m_id);
+              } else if (
+                (m_shader->m_config->gpgpu_num_dp_units > 0) &&
+                (pI->op == DP_OP) &&
+                !(diff_exec_units &&
+                previous_issued_inst_exec_type == exec_unit_type_t::DP))
+              {
+                bool dp_pipe_avail = (m_shader->m_config->gpgpu_num_dp_units > 0) && m_dp_out->has_free(m_shader->m_config->sub_core_model, m_id);
 
                 if (dp_pipe_avail) {
-                  m_shader->issue_warp(*m_dp_out, pI, active_mask, warp_id,
-                                       m_id);
+                  m_shader->issue_warp(*m_dp_out, pI, active_mask, warp_id, m_id);
                   issued++;
                   issued_inst = true;
                   warp_inst_issued = true;
@@ -1447,88 +1540,91 @@ void scheduler_unit::cycle() {
                 }
               }  // If the DP units = 0 (like in Fermi archi), then execute DP
                  // inst on SFU unit
-              else if (((m_shader->m_config->gpgpu_num_dp_units == 0 &&
-                         pI->op == DP_OP) ||
-                        (pI->op == SFU_OP) || (pI->op == ALU_SFU_OP)) &&
-                       !(diff_exec_units && previous_issued_inst_exec_type ==
-                                                exec_unit_type_t::SFU)) {
-                bool sfu_pipe_avail =
-                    (m_shader->m_config->gpgpu_num_sfu_units > 0) &&
-                    m_sfu_out->has_free(m_shader->m_config->sub_core_model,
-                                        m_id);
+              else if (
+                ((m_shader->m_config->gpgpu_num_dp_units == 0 &&
+                pI->op == DP_OP) ||
+                (pI->op == SFU_OP) ||
+                (pI->op == ALU_SFU_OP)) &&
+                !(diff_exec_units && previous_issued_inst_exec_type == exec_unit_type_t::SFU))
+              {
+                bool sfu_pipe_avail = (m_shader->m_config->gpgpu_num_sfu_units > 0) && m_sfu_out->has_free(m_shader->m_config->sub_core_model, m_id);
 
                 if (sfu_pipe_avail) {
-                  m_shader->issue_warp(*m_sfu_out, pI, active_mask, warp_id,
-                                       m_id);
+                  m_shader->issue_warp(*m_sfu_out, pI, active_mask, warp_id, m_id);
                   issued++;
                   issued_inst = true;
                   warp_inst_issued = true;
                   previous_issued_inst_exec_type = exec_unit_type_t::SFU;
                 }
-              } else if ((pI->op == TENSOR_CORE_OP) &&
-                         !(diff_exec_units && previous_issued_inst_exec_type ==
-                                                  exec_unit_type_t::TENSOR)) {
-                bool tensor_core_pipe_avail =
-                    (m_shader->m_config->gpgpu_num_tensor_core_units > 0) &&
-                    m_tensor_core_out->has_free(
-                        m_shader->m_config->sub_core_model, m_id);
+              } else if (
+                (pI->op == TENSOR_CORE_OP) &&
+                !(diff_exec_units &&
+                previous_issued_inst_exec_type == exec_unit_type_t::TENSOR))
+              {
+
+                bool tensor_core_pipe_avail = (m_shader->m_config->gpgpu_num_tensor_core_units > 0) && m_tensor_core_out->has_free(m_shader->m_config->sub_core_model, m_id);
 
                 if (tensor_core_pipe_avail) {
-                  m_shader->issue_warp(*m_tensor_core_out, pI, active_mask,
-                                       warp_id, m_id);
+                  m_shader->issue_warp(*m_tensor_core_out, pI, active_mask, warp_id, m_id);
                   issued++;
                   issued_inst = true;
                   warp_inst_issued = true;
                   previous_issued_inst_exec_type = exec_unit_type_t::TENSOR;
                 }
-              } else if ((pI->op >= SPEC_UNIT_START_ID) &&
-                         !(diff_exec_units &&
-                           previous_issued_inst_exec_type ==
-                               exec_unit_type_t::SPECIALIZED)) {
+              } else if (
+                (pI->op >= SPEC_UNIT_START_ID) &&
+                !(diff_exec_units &&
+                previous_issued_inst_exec_type == exec_unit_type_t::SPECIALIZED))
+              {
                 unsigned spec_id = pI->op - SPEC_UNIT_START_ID;
                 assert(spec_id < m_shader->m_config->m_specialized_unit.size());
                 register_set *spec_reg_set = m_spec_cores_out[spec_id];
-                bool spec_pipe_avail =
-                    (m_shader->m_config->m_specialized_unit[spec_id].num_units >
-                     0) &&
-                    spec_reg_set->has_free(m_shader->m_config->sub_core_model,
-                                           m_id);
+
+                bool spec_pipe_avail = (m_shader->m_config->m_specialized_unit[spec_id].num_units > 0) && spec_reg_set->has_free(m_shader->m_config->sub_core_model, m_id);
 
                 if (spec_pipe_avail) {
-                  m_shader->issue_warp(*spec_reg_set, pI, active_mask, warp_id,
-                                       m_id);
+                  m_shader->issue_warp(*spec_reg_set, pI, active_mask, warp_id, m_id);
                   issued++;
                   issued_inst = true;
                   warp_inst_issued = true;
-                  previous_issued_inst_exec_type =
-                      exec_unit_type_t::SPECIALIZED;
+                  previous_issued_inst_exec_type = exec_unit_type_t::SPECIALIZED;
                 }
               }
-
             }  // end of else
+
+            if (!warp_inst_issued) stall_cause = GCSTACK::STRUCTURAL_HAZARD;
+
           } else {
+            stall_cause = sc_mem != 0 ? GCSTACK::MEMORY_OPERATION : GCSTACK::LONG_COMPUTATION;
+
             SCHED_DPRINTF(
-                "Warp (warp_id %u, dynamic_warp_id %u) fails scoreboard\n",
-                (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
+              "Warp (warp_id %u, dynamic_warp_id %u) fails scoreboard\n",
+              (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
+            );
           }
         }
       } else if (valid) {
         // this case can happen after a return instruction in diverged warp
         SCHED_DPRINTF(
-            "Warp (warp_id %u, dynamic_warp_id %u) return from diverged warp "
-            "flush\n",
-            (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id());
+          "Warp (warp_id %u, dynamic_warp_id %u) return from diverged warp "
+          "flush\n", (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id()
+        );
         warp(warp_id).set_next_pc(pc);
         warp(warp_id).ibuffer_flush();
       }
+
       if (warp_inst_issued) {
         SCHED_DPRINTF(
-            "Warp (warp_id %u, dynamic_warp_id %u) issued %u instructions\n",
-            (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id(), issued);
+          "Warp (warp_id %u, dynamic_warp_id %u, kernel_uid %u) issued %u instructions\n",
+          (*iter)->get_warp_id(), (*iter)->get_dynamic_warp_id(), (*iter)->get_kernel_info()->get_uid(), issued
+        );
         do_on_warp_issued(warp_id, issued, iter);
       }
       checked++;
     }
+
+    stall_events.push_back(stall_cause);
+
     if (issued) {
       // This might be a bit inefficient, but we need to maintain
       // two ordered list for proper scheduler execution.
@@ -1536,34 +1632,248 @@ void scheduler_unit::cycle() {
       // supervised_is index with each entry in the
       // m_next_cycle_prioritized_warps vector. For now, just run through until
       // you find the right warp_id
-      for (std::vector<shd_warp_t *>::const_iterator supervised_iter =
-               m_supervised_warps.begin();
-           supervised_iter != m_supervised_warps.end(); ++supervised_iter) {
+      std::vector<shd_warp_t *>::const_iterator supervised_iter;
+
+      for (supervised_iter = m_supervised_warps.begin(); supervised_iter != m_supervised_warps.end(); ++supervised_iter) {
         if (*iter == *supervised_iter) {
           m_last_supervised_issued = supervised_iter;
         }
       }
       m_num_issued_last_cycle = issued;
-      if (issued == 1)
-        m_stats->single_issue_nums[m_id]++;
-      else if (issued > 1)
-        m_stats->dual_issue_nums[m_id]++;
-      else
-        abort();  // issued should be > 0
+
+      if (!(*iter)->is_graphics) {
+        // m_stats->compute_issued++;
+        m_shader->get_gpu()->gpu_compute_issued++;
+      }
+
+      if      (issued == 1) m_stats->single_issue_nums[m_id]++;
+      else if (issued > 1)  m_stats->dual_issue_nums[m_id]++;
+      else                  abort();  // issued should be > 0
 
       break;
     }
   }
 
+
   // issue stall statistics:
-  if (!valid_inst)
-    m_stats->shader_cycle_distro[0]++;  // idle or control hazard
-  else if (!ready_inst)
-    m_stats->shader_cycle_distro[1]++;  // waiting for RAW hazards (possibly due
-                                        // to memory)
-  else if (!issued_inst)
-    m_stats->shader_cycle_distro[2]++;  // pipeline stalled
+  if (!valid_inst)       m_stats->shader_cycle_distro[0]++;  // idle or control hazard
+  else if (!ready_inst)  m_stats->shader_cycle_distro[1]++;  // waiting for RAW hazards (possibly due to memory)
+  else if (!issued_inst) m_stats->shader_cycle_distro[2]++;  // pipeline stalled
+
+
+  if (!m_kernel) return;
+
+  m_kernel->gcstack.tot++;
+  m_kernel->gcstack_debug.issue_kernel_not_null++;
+
+  if (issued_inst) {
+    m_kernel->gcstack.base++;
+  } else {
+    std::vector<GCSTACK>::const_iterator event;
+
+    for (event = stall_events.begin(); event != stall_events.end(); event++) {
+      switch (*event) {
+        case GCSTACK::IDLE_WARP:
+          m_kernel->gcstack_issue.idle++;
+          break;
+        case GCSTACK::FINISHED_EXECUTION:
+          m_kernel->gcstack_issue.finished++;
+          break;
+        case GCSTACK::EMPTY_IBUFFER:
+          m_kernel->gcstack_issue.empty_ibuf++;
+          break;
+        case GCSTACK::LAST_INSTRUCTION:
+          m_kernel->gcstack_issue.last_ins++;
+          break;
+        case GCSTACK::SYNCHRONIZATION:
+          m_kernel->gcstack_issue.sync++;
+          break;
+        case GCSTACK::CONTROL_HAZARD:
+          m_kernel->gcstack_issue.control++;
+          break;
+        case GCSTACK::MEMORY_OPERATION:
+          m_kernel->gcstack_issue.mem_data++;
+          break;
+        case GCSTACK::LONG_COMPUTATION:
+          m_kernel->gcstack_issue.com_data++;
+          break;
+        case GCSTACK::STRUCTURAL_HAZARD:
+          m_kernel->gcstack_issue.tot_struct++;
+          break;
+        default:
+          break;
+      }
+    }
+
+    std::size_t n_warp_slots = m_shader->m_stats->n_warp_slots;
+
+    if (n_warp_slots == 0) m_kernel->gcstack_debug.issue_n_warp_slots_null++;
+
+    m_kernel->gcstack.idle       += (double) m_kernel->gcstack_issue.idle / n_warp_slots;
+    m_kernel->gcstack.finished    += (double) m_kernel->gcstack_issue.finished / n_warp_slots;
+    m_kernel->gcstack.empty_ibuf += (double) m_kernel->gcstack_issue.empty_ibuf / n_warp_slots;
+    m_kernel->gcstack.last_ins   += (double) m_kernel->gcstack_issue.last_ins / n_warp_slots;
+    m_kernel->gcstack.sync       += (double) m_kernel->gcstack_issue.sync / n_warp_slots;
+    m_kernel->gcstack.control    += (double) m_kernel->gcstack_issue.control / n_warp_slots;
+    m_kernel->gcstack.mem_data   += (double) m_kernel->gcstack_issue.mem_data / n_warp_slots;
+    m_kernel->gcstack.com_data   += (double) m_kernel->gcstack_issue.com_data / n_warp_slots;
+
+    // Split issue-stage structural hazards into mem/compute using execute proportions.
+    // Do NOT accumulate gcstack_execute counts directly — execute() runs once per SM
+    // cycle but scheduler::cycle() runs once per scheduler (4x), so direct accumulation
+    // would overcount by the number of non-issuing schedulers.
+    local_cycle issue_struct   = m_kernel->gcstack_issue.tot_struct;
+    local_cycle execute_mem    = m_kernel->gcstack_execute.mem_struct;
+    local_cycle execute_com    = m_kernel->gcstack_execute.com_struct;
+    local_cycle execute_total  = execute_mem + execute_com;
+
+    double struct_per_slot = (double) issue_struct / n_warp_slots;
+    double mem_portion     = (execute_total > 0) ? (double) execute_mem / execute_total : 0.0;
+    double com_portion     = (execute_total > 0) ? (double) execute_com / execute_total : 1.0;
+
+    m_kernel->gcstack.mem_struct       += struct_per_slot * mem_portion;
+    m_kernel->gcstack.com_struct       += struct_per_slot * com_portion;
+    m_kernel->gcstack.issue_tot_struct += struct_per_slot;
+  }
+  // Todo: gcstack_diff blir ikke 0. Mistenker det har noe med mem_struct og com_struct. De blir bare 0 i output.
+  // Todo: Derfor burde vi introdusere en tot_struct i både issue og execute, og printe ut disse sammen med resten.
+  // Todo: Dersom feilen er her, så vil tot_struct i isssue og execute være forskjellige.
 }
+
+
+// fGCStack
+void shader_core_ctx::execute() {
+
+  kernel_info_t *this_kernel = m_gpu->kernel_lookup(kernel_uid);
+
+  bool execute_did_not_stall = false;
+
+  if (this_kernel) {
+    this_kernel->gcstack_execute = GCSTACK_EXECUTE{};
+    this_kernel->gcstack_debug.execute_kernel_not_null++;
+  }
+
+  std::vector<GCSTACK> stall_events = std::vector<GCSTACK>();
+
+  for (unsigned i = 0; i < num_result_bus; i++) {
+    *(m_result_bus[i]) >>= 1;
+  }
+
+  for (unsigned n = 0; n < m_num_function_units; n++) {
+    unsigned multiplier = m_fu[n]->clock_multiplier();
+    GCSTACK stall_cause = GCSTACK::NO_STALL;
+
+    for (unsigned c = 0; c < multiplier; c++) {
+      m_fu[n]->cycle();
+    }
+
+    m_fu[n]->active_lanes_in_pipeline();
+
+    unsigned issue_port = m_issue_port[n];
+    register_set &issue_inst = m_pipeline_reg[issue_port];
+    unsigned reg_id;
+    bool partition_issue = m_config->sub_core_model && m_fu[n]->is_issue_partitioned();
+
+    if (partition_issue) reg_id = m_fu[n]->get_issue_reg_id();
+
+    warp_inst_t **ready_reg = issue_inst.get_ready(partition_issue, reg_id);
+
+    bool warp_in_pipeline = issue_inst.has_ready(partition_issue, reg_id);
+
+    if (!warp_in_pipeline) continue;
+
+    bool fu_is_busy                 = m_fu[n]->is_busy((*ready_reg)->latency);
+    bool fu_is_compatible           = m_fu[n]->can_issue(**ready_reg);
+    bool fu_is_compatible_but_busy  = (!fu_is_compatible && fu_is_busy);
+
+
+    bool inst_was_issued = false;
+
+    if (fu_is_compatible) {
+
+      int resbus                              = test_res_bus((*ready_reg)->latency);
+      bool fu_is_stallable                    = m_fu[n]->stallable();
+      bool result_bus_available               = (resbus != -1);
+      bool can_issue_without_bus_reservation  = fu_is_stallable;
+      bool can_issue_with_bus_reservation     = (!fu_is_stallable && result_bus_available);
+
+      if (can_issue_with_bus_reservation) {
+        assert((*ready_reg)->latency < MAX_ALU_LATENCY);
+        inst_was_issued = true;
+        execute_did_not_stall = true;
+        m_result_bus[resbus]->set((*ready_reg)->latency);
+        m_fu[n]->issue(issue_inst);
+        m_fu_active_cycle[n] += m_fu[n]->get_latency();
+      }
+      else if (can_issue_without_bus_reservation) {
+        inst_was_issued = true;
+        execute_did_not_stall = true;
+        m_fu[n]->issue(issue_inst);
+        m_fu_active_cycle[n] += m_fu[n]->get_latency();
+      }
+    }
+
+    bool fu_is_ldst        = (strcmp(m_fu[n]->get_name(), "MEM ") == 0);
+    bool structural_hazard = (!inst_was_issued && (fu_is_compatible || fu_is_compatible_but_busy));
+
+    if (structural_hazard) {
+      // stall_cause = fu_is_ldst ? STRUCTURAL_HAZARD_MEMORY : STRUCTURAL_HAZARD_COMPUTE;
+      if (this_kernel) {
+        if (fu_is_ldst) {
+          stall_cause = STRUCTURAL_HAZARD_MEMORY;
+          this_kernel->gcstack_debug.execute_mem_struct++;
+        } else {
+          stall_cause = STRUCTURAL_HAZARD_COMPUTE;
+          this_kernel->gcstack_debug.execute_com_struct++;
+        }
+      }
+    }
+
+
+    stall_events.push_back(stall_cause);
+  }
+
+  if (!this_kernel) return;
+
+  if (execute_did_not_stall) {
+    this_kernel->gcstack_debug.execute_inst_was_issued++;
+  } else {
+    this_kernel->gcstack_debug.execute_inst_was_not_issued++;
+  }
+
+  std::vector<GCSTACK>::const_iterator event;
+  std::size_t n_warp_slots = m_stats->n_warp_slots;
+
+  if (n_warp_slots == 0) this_kernel->gcstack_debug.execute_n_warp_slots_null++;
+
+  for (event = stall_events.begin(); event != stall_events.end(); event++) {
+    switch (*event) {
+      case GCSTACK::STRUCTURAL_HAZARD_MEMORY:
+        this_kernel->gcstack_execute.mem_struct++;
+        this_kernel->gcstack_execute.tot_struct++;
+        // this_kernel->gcstack_debug.execute_mem_struct++;
+        break;
+      case GCSTACK::STRUCTURAL_HAZARD_COMPUTE:
+        this_kernel->gcstack_execute.com_struct++;
+        this_kernel->gcstack_execute.tot_struct++;
+        // this_kernel->gcstack_debug.execute_com_struct++;
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Accumulate execute_tot_struct here (once per SM per cycle), not in
+  // scheduler_unit::cycle() which runs once per scheduler (4x per SM cycle).
+  if (n_warp_slots != 0) {
+    this_kernel->gcstack.execute_tot_struct += (double) this_kernel->gcstack_execute.tot_struct / n_warp_slots;
+  }
+}
+
+
+
+
+
 
 void scheduler_unit::do_on_warp_issued(
     unsigned warp_id, unsigned num_issued,
@@ -1587,6 +1897,38 @@ bool scheduler_unit::sort_warps_by_oldest_dynamic_id(shd_warp_t *lhs,
     return lhs < rhs;
   }
 }
+void best_scheduler::order_warps() {
+  unsigned num_warps_to_add = m_supervised_warps.size();
+  assert(num_warps_to_add <= m_supervised_warps.size());
+  unsigned count = 0;
+  m_next_cycle_prioritized_warps.clear();
+  std::vector<shd_warp_t *>::const_iterator iter =
+      (m_last_supervised_issued == m_supervised_warps.end())
+          ? m_supervised_warps.begin()
+          : m_last_supervised_issued + 1;
+  // std::unordered_map<shd_warp_t *, unsigned> skip;
+  for (std::vector<shd_warp_t *>::const_iterator iter2 =
+           m_supervised_warps.begin();
+       iter2 != m_supervised_warps.end(); ++iter2) {
+    if (!(*iter2)->is_graphics) {
+      m_next_cycle_prioritized_warps.push_back(*iter2);
+      // skip[*iter2] = 1;
+      count++;
+    }
+  }
+
+  for (; count < num_warps_to_add; iter++) {
+    if (iter == m_supervised_warps.end()) {
+      iter = m_supervised_warps.begin();
+    }
+    if ((*iter)->is_graphics) {
+    // if (skip.find(*iter) == skip.end()) {
+      m_next_cycle_prioritized_warps.push_back(*iter);
+      count++;
+    }
+  }
+}
+
 
 void lrr_scheduler::order_warps() {
   order_lrr(m_next_cycle_prioritized_warps, m_supervised_warps,
@@ -1676,7 +2018,7 @@ void two_level_active_scheduler::order_warps() {
 }
 
 swl_scheduler::swl_scheduler(shader_core_stats *stats, shader_core_ctx *shader,
-                             Scoreboard *scoreboard, simt_stack **simt,
+                             Scoreboard *scoreboard, std::vector<simt_stack *> simt,
                              std::vector<shd_warp_t *> *warp,
                              register_set *sp_out, register_set *dp_out,
                              register_set *sfu_out, register_set *int_out,
@@ -1802,43 +2144,8 @@ int shader_core_ctx::test_res_bus(int latency) {
   return -1;
 }
 
-void shader_core_ctx::execute() {
-  for (unsigned i = 0; i < num_result_bus; i++) {
-    *(m_result_bus[i]) >>= 1;
-  }
-  for (unsigned n = 0; n < m_num_function_units; n++) {
-    unsigned multiplier = m_fu[n]->clock_multiplier();
-    for (unsigned c = 0; c < multiplier; c++) m_fu[n]->cycle();
-    m_fu[n]->active_lanes_in_pipeline();
-    unsigned issue_port = m_issue_port[n];
-    register_set &issue_inst = m_pipeline_reg[issue_port];
-    unsigned reg_id;
-    bool partition_issue =
-        m_config->sub_core_model && m_fu[n]->is_issue_partitioned();
-    if (partition_issue) {
-      reg_id = m_fu[n]->get_issue_reg_id();
-    }
-    warp_inst_t **ready_reg = issue_inst.get_ready(partition_issue, reg_id);
-    if (issue_inst.has_ready(partition_issue, reg_id) &&
-        m_fu[n]->can_issue(**ready_reg)) {
-      bool schedule_wb_now = !m_fu[n]->stallable();
-      int resbus = -1;
-      if (schedule_wb_now &&
-          (resbus = test_res_bus((*ready_reg)->latency)) != -1) {
-        assert((*ready_reg)->latency < MAX_ALU_LATENCY);
-        m_result_bus[resbus]->set((*ready_reg)->latency);
-        m_fu[n]->issue(issue_inst);
-      } else if (!schedule_wb_now) {
-        m_fu[n]->issue(issue_inst);
-      } else {
-        // stall issue (cannot reserve result bus)
-      }
-    }
-  }
-}
 
-void ldst_unit::print_cache_stats(FILE *fp, unsigned &dl1_accesses,
-                                  unsigned &dl1_misses) {
+void ldst_unit::print_cache_stats(FILE *fp, unsigned &dl1_accesses, unsigned &dl1_misses) {
   if (m_L1D) {
     m_L1D->print(fp, dl1_accesses, dl1_misses);
   }
@@ -1851,14 +2158,14 @@ void ldst_unit::get_cache_stats(cache_stats &cs) {
   if (m_L1T) cs += m_L1T->get_stats();
 }
 
-void ldst_unit::get_L1D_sub_stats(struct cache_sub_stats &css) const {
-  if (m_L1D) m_L1D->get_sub_stats(css);
+void ldst_unit::get_L1D_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
+  if (m_L1D) m_L1D->get_sub_stats(kernel_id, css);
 }
-void ldst_unit::get_L1C_sub_stats(struct cache_sub_stats &css) const {
-  if (m_L1C) m_L1C->get_sub_stats(css);
+void ldst_unit::get_L1C_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
+  if (m_L1C) m_L1C->get_sub_stats(kernel_id, css);
 }
-void ldst_unit::get_L1T_sub_stats(struct cache_sub_stats &css) const {
-  if (m_L1T) m_L1T->get_sub_stats(css);
+void ldst_unit::get_L1T_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
+  if (m_L1T) m_L1T->get_sub_stats(kernel_id, css);
 }
 
 // Add this function to unset depbar
@@ -1924,6 +2231,8 @@ void shader_core_ctx::warp_inst_complete(const warp_inst_t &inst) {
 
   m_stats->m_num_sim_winsn[m_sid]++;
   m_gpu->gpu_sim_insn += inst.active_count();
+  m_gpu->gpu_sim_insn_per_kernel[inst.get_kernel_uid()] += inst.active_count();
+  shader_inst += inst.active_count();
   inst.completed(m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle);
 }
 
@@ -2050,7 +2359,8 @@ mem_stage_stall_type ldst_unit::process_memory_access_queue(cache_t *cache,
   // const mem_access_t &access = inst.accessq_back();
   mem_fetch *mf = m_mf_allocator->alloc(
       inst, inst.accessq_back(),
-      m_core->get_gpu()->gpu_sim_cycle + m_core->get_gpu()->gpu_tot_sim_cycle);
+      m_core->get_gpu()->gpu_sim_cycle + m_core->get_gpu()->gpu_tot_sim_cycle,
+      inst.get_kernel_uid());
   std::list<cache_event> events;
   enum cache_request_status status = cache->access(
       mf->get_addr(), mf,
@@ -2073,7 +2383,8 @@ mem_stage_stall_type ldst_unit::process_memory_access_queue_l1cache(
       mem_fetch *mf =
           m_mf_allocator->alloc(inst, inst.accessq_back(),
                                 m_core->get_gpu()->gpu_sim_cycle +
-                                    m_core->get_gpu()->gpu_tot_sim_cycle);
+                                    m_core->get_gpu()->gpu_tot_sim_cycle,
+                                inst.get_kernel_uid());
       unsigned bank_id = m_config->m_L1D_config.set_bank(mf->get_addr());
       assert(bank_id < m_config->m_L1D_config.l1_banks);
 
@@ -2104,10 +2415,10 @@ mem_stage_stall_type ldst_unit::process_memory_access_queue_l1cache(
 
     return result;
   } else {
-    mem_fetch *mf =
-        m_mf_allocator->alloc(inst, inst.accessq_back(),
-                              m_core->get_gpu()->gpu_sim_cycle +
-                                  m_core->get_gpu()->gpu_tot_sim_cycle);
+    mem_fetch *mf = m_mf_allocator->alloc(
+        inst, inst.accessq_back(),
+        m_core->get_gpu()->gpu_sim_cycle + m_core->get_gpu()->gpu_tot_sim_cycle,
+        inst.get_kernel_uid());
     std::list<cache_event> events;
     enum cache_request_status status = cache->access(
         mf->get_addr(), mf,
@@ -2282,40 +2593,25 @@ bool ldst_unit::memory_cycle(warp_inst_t &inst,
     // bypass L1 cache
     unsigned control_size =
         inst.is_store() ? WRITE_PACKET_SIZE : READ_PACKET_SIZE;
-    for (unsigned i = 0; i < m_config->m_L1D_config.l1_banks; i++) {
-      if (inst.accessq_empty()) {
-        break;
-      }
-      const mem_access_t &access = inst.accessq_back();
-      unsigned size = access.get_size() + control_size;
-      // printf("Interconnect:Addr: %x, size=%d\n",access.get_addr(),size);
-      if (m_memory_config->SST_mode &&
-          (static_cast<sst_memory_interface *>(m_icnt)->full(
-              size, inst.is_store() || inst.isatomic(), access.get_type()))) {
-        // SST need mf type here
-        // Cast it to sst_memory_interface pointer first as this full() method
-        // is not a virtual method in parent class
-        stall_cond = ICNT_RC_FAIL;
-        break;
-      } else if (!m_memory_config->SST_mode &&
-                 (m_icnt->full(size, inst.is_store() || inst.isatomic()))) {
-        stall_cond = ICNT_RC_FAIL;
-        break;
-      } else {
-        mem_fetch *mf =
-            m_mf_allocator->alloc(inst, access,
-                                  m_core->get_gpu()->gpu_sim_cycle +
-                                      m_core->get_gpu()->gpu_tot_sim_cycle);
-        m_icnt->push(mf);
-        inst.accessq_pop_back();
-        // inst.clear_active( access.get_warp_mask() );
-        if (inst.is_load()) {
-          for (unsigned r = 0; r < MAX_OUTPUT_VALUES; r++)
-            if (inst.out[r] > 0)
-              assert(m_pending_writes[inst.warp_id()][inst.out[r]] > 0);
-        } else if (inst.is_store())
-          m_core->inc_store_req(inst.warp_id());
-      }
+    unsigned size = access.get_size() + control_size;
+    // printf("Interconnect:Addr: %x, size=%d\n",access.get_addr(),size);
+    if (m_icnt->full(size, inst.is_store() || inst.isatomic())) {
+      stall_cond = ICNT_RC_FAIL;
+    } else {
+      mem_fetch *mf =
+          m_mf_allocator->alloc(inst, access,
+                                m_core->get_gpu()->gpu_sim_cycle +
+                                    m_core->get_gpu()->gpu_tot_sim_cycle,
+                                inst.get_kernel_uid());
+      m_icnt->push(mf);
+      inst.accessq_pop_back();
+      // inst.clear_active( access.get_warp_mask() );
+      if (inst.is_load()) {
+        for (unsigned r = 0; r < MAX_OUTPUT_VALUES; r++)
+          if (inst.out[r] > 0)
+            assert(m_pending_writes[inst.warp_id()][inst.out[r]] > 0);
+      } else if (inst.is_store())
+        m_core->inc_store_req(inst.warp_id());
     }
   } else {
     assert(CACHE_UNDEFINED != inst.cache_op);
@@ -2353,6 +2649,10 @@ void ldst_unit::flush() {
 void ldst_unit::invalidate() {
   // Flush L1D cache
   m_L1D->invalidate();
+}
+void ldst_unit::invalidate_range(new_addr_type addr, unsigned size) {
+  // Flush L1D cache
+  m_L1D->invalidate_range(addr, size);
 }
 
 simd_function_unit::simd_function_unit(const shader_core_config *config) {
@@ -2614,10 +2914,10 @@ void ldst_unit::init(mem_fetch_interface *icnt,
   snprintf(L1C_name, STRSIZE, "L1C_%03d", m_sid);
   m_L1T = new tex_cache(L1T_name, m_config->m_L1T_config, m_sid,
                         get_shader_texture_cache_id(), icnt, IN_L1T_MISS_QUEUE,
-                        IN_SHADER_L1T_ROB);
+                        IN_SHADER_L1T_ROB, m_gpu);
   m_L1C = new read_only_cache(L1C_name, m_config->m_L1C_config, m_sid,
                               get_shader_constant_cache_id(), icnt,
-                              IN_L1C_MISS_QUEUE, OTHER_GPU_CACHE, m_gpu);
+                              IN_L1C_MISS_QUEUE, m_gpu);
   m_L1D = NULL;
   m_mem_rc = NO_RC_FAIL;
   m_num_writeback_clients =
@@ -2662,10 +2962,11 @@ ldst_unit::ldst_unit(mem_fetch_interface *icnt,
                      shader_core_ctx *core, opndcoll_rfu_t *operand_collector,
                      Scoreboard *scoreboard, const shader_core_config *config,
                      const memory_config *mem_config, shader_core_stats *stats,
-                     unsigned sid, unsigned tpc, l1_cache *new_l1d_cache)
+                     unsigned sid, unsigned tpc, l1_cache *new_l1d_cache, gpgpu_sim *gpu)
     : pipelined_simd_unit(NULL, config, 3, core, 0),
       m_L1D(new_l1d_cache),
-      m_next_wb(config) {
+      m_next_wb(config),
+      m_gpu(gpu) {
   init(icnt, mf_allocator, core, operand_collector, scoreboard, config,
        mem_config, stats, sid, tpc);
 }
@@ -2848,13 +3149,13 @@ void ldst_unit::cycle() {
 
   if (!m_response_fifo.empty()) {
     mem_fetch *mf = m_response_fifo.front();
-    if (mf->get_access_type() == TEXTURE_ACC_R) {
+    /*if (mf->get_access_type() == TEXTURE_ACC_R) {
       if (m_L1T->fill_port_free()) {
         m_L1T->fill(mf, m_core->get_gpu()->gpu_sim_cycle +
                             m_core->get_gpu()->gpu_tot_sim_cycle);
         m_response_fifo.pop_front();
       }
-    } else if (mf->get_access_type() == CONST_ACC_R) {
+    } else*/ if (mf->get_access_type() == CONST_ACC_R) {
       if (m_L1C->fill_port_free()) {
         mf->set_status(IN_SHADER_FETCHED,
                        m_core->get_gpu()->gpu_sim_cycle +
@@ -2881,8 +3182,9 @@ void ldst_unit::cycle() {
           bypassL1D = true;
         } else if (mf->get_access_type() == GLOBAL_ACC_R ||
                    mf->get_access_type() ==
-                       GLOBAL_ACC_W) {  // global memory access
-          if (m_core->get_config()->gmem_skip_L1D) bypassL1D = true;
+                       GLOBAL_ACC_W || mf->get_access_type() == TEXTURE_ACC_R) {  // global memory access
+          if (m_core->get_config()->gmem_skip_L1D)
+            bypassL1D = true;
         }
         if (bypassL1D) {
           if (m_next_global == NULL) {
@@ -2903,7 +3205,7 @@ void ldst_unit::cycle() {
     }
   }
 
-  m_L1T->cycle();
+  // m_L1T->cycle();
   m_L1C->cycle();
   if (m_L1D) {
     m_L1D->cycle();
@@ -2916,7 +3218,7 @@ void ldst_unit::cycle() {
   bool done = true;
   done &= shared_cycle(pipe_reg, rc_fail, type);
   done &= constant_cycle(pipe_reg, rc_fail, type);
-  done &= texture_cycle(pipe_reg, rc_fail, type);
+  // done &= texture_cycle(pipe_reg, rc_fail, type);
   done &= memory_cycle(pipe_reg, rc_fail, type);
   m_mem_rc = rc_fail;
 
@@ -2983,7 +3285,7 @@ void ldst_unit::cycle() {
   }
 }
 
-void shader_core_ctx::register_cta_thread_exit(unsigned cta_num,
+void shader_core_ctx::register_cta_thread_exit(unsigned cta_num, unsigned kernelcta_id,
                                                kernel_info_t *kernel) {
   assert(m_cta_status[cta_num] > 0);
   m_cta_status[cta_num]--;
@@ -3015,9 +3317,35 @@ void shader_core_ctx::register_cta_thread_exit(unsigned cta_num,
       m_kernel = NULL;
     }
 
+    // check if start compute
+    if (m_gpu->compute_done) {
+      assert(m_gpu->start_compute);
+    } else {
+      m_gpu->check_compute_start();
+    }
     // Jin: for concurrent kernels on sm
     release_shader_resource_1block(cta_num, *kernel);
     kernel->dec_running();
+    // invalidate vertices
+    if (kernel->is_graphic_kernel &&
+        m_gpu->getShaderCoreConfig()->gpgpu_invalidate_l2) {
+      unsigned kernel_id = kernel->get_uid();
+      for (unsigned vb = 0; vb < m_gpu->vb_addr[kernel_id].size(); vb++) {
+        unsigned ctaid = kernelcta_id;
+        unsigned vb_size = m_gpu->vb_size[kernel_id][vb];
+        unsigned size_per_cta = m_gpu->vb_size_per_cta[kernel_id][vb];
+        if (kernel->get_name().find("VERTEX") != std::string::npos) {
+          // I forgot to multi the block dim in vulkan-sim for vertex buffers
+          size_per_cta = size_per_cta * kernel->threads_per_cta();
+        }
+        unsigned start_addr =
+            m_gpu->vb_addr[kernel_id][vb] + ctaid * size_per_cta;
+        if (((ctaid + 1) * size_per_cta < vb_size) && size_per_cta != 0) {
+          m_gpu->invalidate_l2_range(start_addr, size_per_cta, kernel->is_graphic_kernel);
+        }
+      }
+    }
+
     if (!m_gpu->kernel_more_cta_left(kernel)) {
       if (!kernel->running()) {
         SHADER_DPRINTF(LIVENESS,
@@ -3027,6 +3355,11 @@ void shader_core_ctx::register_cta_thread_exit(unsigned cta_num,
 
         if (m_kernel == kernel) m_kernel = NULL;
         m_gpu->set_kernel_done(kernel);
+        if (kernel->is_graphic_kernel) {
+          m_running_graphics = NULL;
+        } else {
+          m_running_compute = NULL;
+        }
       }
     }
   }
@@ -3090,7 +3423,7 @@ void gpgpu_sim::shader_print_scheduler_stat(FILE *fout,
   fprintf(fout, "\n");
 }
 
-void gpgpu_sim::shader_print_cache_stats(FILE *fout) const {
+void gpgpu_sim::shader_print_cache_stats(FILE *fout, unsigned kernel_id) const {
   // L1I
   struct cache_sub_stats total_css;
   struct cache_sub_stats css;
@@ -3101,7 +3434,7 @@ void gpgpu_sim::shader_print_cache_stats(FILE *fout) const {
     fprintf(fout, "\n========= Core cache stats =========\n");
     fprintf(fout, "L1I_cache:\n");
     for (unsigned i = 0; i < m_shader_config->n_simt_clusters; ++i) {
-      m_cluster[i]->get_L1I_sub_stats(css);
+      m_cluster[i]->get_L1I_sub_stats(kernel_id, css);
       total_css += css;
     }
     fprintf(fout, "\tL1I_total_cache_accesses = %llu\n", total_css.accesses);
@@ -3122,7 +3455,7 @@ void gpgpu_sim::shader_print_cache_stats(FILE *fout) const {
     css.clear();
     fprintf(fout, "L1D_cache:\n");
     for (unsigned i = 0; i < m_shader_config->n_simt_clusters; i++) {
-      m_cluster[i]->get_L1D_sub_stats(css);
+      m_cluster[i]->get_L1D_sub_stats(kernel_id, css);
 
       fprintf(stdout,
               "\tL1D_cache_core[%d]: Access = %llu, Miss = %llu, Miss_rate = "
@@ -3152,7 +3485,7 @@ void gpgpu_sim::shader_print_cache_stats(FILE *fout) const {
     css.clear();
     fprintf(fout, "L1C_cache:\n");
     for (unsigned i = 0; i < m_shader_config->n_simt_clusters; ++i) {
-      m_cluster[i]->get_L1C_sub_stats(css);
+      m_cluster[i]->get_L1C_sub_stats(kernel_id, css);
       total_css += css;
     }
     fprintf(fout, "\tL1C_total_cache_accesses = %llu\n", total_css.accesses);
@@ -3173,7 +3506,7 @@ void gpgpu_sim::shader_print_cache_stats(FILE *fout) const {
     css.clear();
     fprintf(fout, "L1T_cache:\n");
     for (unsigned i = 0; i < m_shader_config->n_simt_clusters; ++i) {
-      m_cluster[i]->get_L1T_sub_stats(css);
+      m_cluster[i]->get_L1T_sub_stats(kernel_id,css);
       total_css += css;
     }
     fprintf(fout, "\tL1T_total_cache_accesses = %llu\n", total_css.accesses);
@@ -3548,16 +3881,17 @@ unsigned int shader_core_config::max_cta(const kernel_info_t &k) const {
   result = gs_min2(result, result_cta);
 
   static const struct gpgpu_ptx_sim_info *last_kinfo = NULL;
-  if (last_kinfo !=
-      kernel_info) {  // Only print out stats if kernel_info struct changes
-    last_kinfo = kernel_info;
-    printf("GPGPU-Sim uArch: CTA/core = %u, limited by:", result);
-    if (result == result_thread) printf(" threads");
-    if (result == result_shmem) printf(" shmem");
-    if (result == result_regs) printf(" regs");
-    if (result == result_cta) printf(" cta_limit");
-    printf("\n");
-  }
+  // if (last_kinfo !=
+  //     kernel_info && result != result_thread) {  // Only print out stats if kernel_info struct changes
+  //   last_kinfo = kernel_info;
+  //   printf("GPGPU-Sim uArch: CTA/core = %u, limited by:", result);
+  //   if (result == result_thread) printf(" threads");
+  //   if (result == result_shmem) printf(" shmem");
+  //   if (result == result_regs) printf(" regs");
+  //   if (result == result_cta) printf(" cta_limit");
+  //   printf(", %s",k.get_name().c_str());
+  //   printf("\n");
+  // }
 
   // gpu_max_cta_per_shader is limited by number of CTAs if not enough to keep
   // all cores busy
@@ -3672,7 +4006,13 @@ void shader_core_config::set_pipeline_latency() {
 void shader_core_ctx::cycle() {
   if (!isactive() && get_not_completed() == 0) return;
 
+  //#ifdef GCSTACK_DEBUG
+    if (m_kernel) m_stats->cycles_where_m_kernel_exists++;
+    else m_stats->cycles_where_m_kernel_is_null++;
+  //#endif
+
   m_stats->shader_cycles[m_sid]++;
+  m_stats->n_schedulers = schedulers.size();
   writeback();
   execute();
   read_operands();
@@ -4059,17 +4399,38 @@ void shader_core_ctx::get_cache_stats(cache_stats &cs) {
   m_ldst_unit->get_cache_stats(cs);  // Get L1D, L1C, L1T stats
 }
 
-void shader_core_ctx::get_L1I_sub_stats(struct cache_sub_stats &css) const {
-  if (m_L1I) m_L1I->get_sub_stats(css);
+void shader_core_ctx::get_unit_throughput(std::vector<unsigned> &aggregated) {
+  assert(aggregated.size() == m_fu_active_cycle.size());
+  // printf("unit active cycles cluster%u, ", m_cluster->get_cluster_id());
+  for (unsigned i = 0; i < m_num_function_units; i++) {
+    aggregated[i] += m_fu_active_cycle[i];
+    // printf("%u, ",m_fu_active_cycle[i]);
+  }
+  // printf("\n");
 }
-void shader_core_ctx::get_L1D_sub_stats(struct cache_sub_stats &css) const {
-  m_ldst_unit->get_L1D_sub_stats(css);
+void shader_core_ctx::get_unit_throughput_visual(std::vector<unsigned> &aggregated) {
+  assert(aggregated.size() == m_fu_active_cycle.size());
+  for (unsigned i = 0; i < m_num_function_units; i++) {
+    aggregated[i] += m_fu_active_cycle[i];
+    m_fu_active_cycle[i] = 0;
+  }
 }
-void shader_core_ctx::get_L1C_sub_stats(struct cache_sub_stats &css) const {
-  m_ldst_unit->get_L1C_sub_stats(css);
+
+void shader_core_ctx::get_L1I_sub_stats(unsigned kernel_id,
+                                        struct cache_sub_stats &css) const {
+  if (m_L1I) m_L1I->get_sub_stats(kernel_id, css);
 }
-void shader_core_ctx::get_L1T_sub_stats(struct cache_sub_stats &css) const {
-  m_ldst_unit->get_L1T_sub_stats(css);
+void shader_core_ctx::get_L1D_sub_stats(unsigned kernel_id,
+                                        struct cache_sub_stats &css) const {
+  m_ldst_unit->get_L1D_sub_stats(kernel_id, css);
+}
+void shader_core_ctx::get_L1C_sub_stats(unsigned kernel_id,
+                                        struct cache_sub_stats &css) const {
+  m_ldst_unit->get_L1C_sub_stats(kernel_id, css);
+}
+void shader_core_ctx::get_L1T_sub_stats(unsigned kernel_id,
+                                        struct cache_sub_stats &css) const {
+  m_ldst_unit->get_L1T_sub_stats(kernel_id, css);
 }
 
 void shader_core_ctx::get_icnt_power_stats(long &n_simt_to_mem,
@@ -4078,9 +4439,11 @@ void shader_core_ctx::get_icnt_power_stats(long &n_simt_to_mem,
   n_mem_to_simt += m_stats->n_mem_to_simt[m_sid];
 }
 
-kernel_info_t *shd_warp_t::get_kernel_info() const {
-  return m_shader->get_kernel_info();
+unsigned shader_core_ctx::get_cluster_id() const {
+  return m_cluster->get_cluster_id();
 }
+
+kernel_info_t* shd_warp_t::get_kernel_info() const { return m_shader->get_kernel_info(); }
 
 bool shd_warp_t::functional_done() const {
   return get_n_completed() == m_warp_size;
@@ -4578,16 +4941,66 @@ unsigned simt_core_cluster::issue_block2core() {
     unsigned core =
         (i + m_cta_issue_next_core + 1) % m_config->n_simt_cores_per_cluster;
 
-    if (m_core[core]->pending_ctas.size() > 0) {
-      kernel_info_t *pending_cta = m_core[core]->pending_ctas.front();
-      if (m_core[core]->can_issue_1block(*pending_cta)) {
-        m_core[core]->issue_block2core(*pending_cta);
-        m_core[core]->pending_ctas.pop_front();
+    kernel_info_t *kernel;
+    // Jin: fetch kernel according to concurrent kernel setting
+    if (m_config->gpgpu_concurrent_kernel_sm) {  // concurrent kernel on sm
+      kernel_info_t *k = NULL;
+      if (m_gpu->concurrent_mode == m_gpu->FINEGRAIN) {
+        k = m_gpu->select_kernel(m_core[core]);
+      } else if (m_gpu->concurrent_mode == m_gpu->MPS) {
+        k = m_gpu->select_kernel(m_cluster_id);
+      } else {
+        assert(0);
+      }
+      // always select latest issued kernel
+      // kernel_info_t *k = m_gpu->select_kernel();
+      kernel = k;
+    } else {
+      // first select core kernel, if no more cta, get a new kernel
+      // only when core completes
+      kernel = m_core[core]->get_kernel();
+      if (!m_gpu->kernel_more_cta_left(kernel)) {
+        // wait till current kernel finishes
+        if (m_core[core]->get_not_completed() == 0) {
+          kernel_info_t *k = m_gpu->select_kernel();
+          if (k) m_core[core]->set_kernel(k);
+          kernel = k;
+        }
+      }
+    }
+    // kernel = m_gpu->select_kernel_dynamic(m_cluster_id, m_core[core]);
+
+    if (m_gpu->kernel_more_cta_left(kernel) &&
+        //            (m_core[core]->get_n_active_cta() <
+        //            m_config->max_cta(*kernel)) ) {
+      m_core[core]->can_issue_1block(*kernel)) {
+      if (kernel->is_graphic_kernel) {
+        unsigned kernel_id = kernel->get_uid();
+
+        for (unsigned vb = 0; vb < m_gpu->vb_addr[kernel_id].size(); vb++) {
+          unsigned ctaid = kernel->get_next_cta_id_single();
+          unsigned vb_size = m_gpu->vb_size[kernel_id][vb];
+          unsigned size_per_cta = m_gpu->vb_size_per_cta[kernel_id][vb];
+          if (kernel->get_name().find("VERTEX") != std::string::npos) {
+            break;  //vertex shaders handled elsewhere
+
+            // I forgot to multi the block dim in vulkan-sim for vertex buffers
+            size_per_cta = size_per_cta * kernel->threads_per_cta();
+          }
+          unsigned start_addr = m_gpu->vb_addr[kernel_id][vb] + ctaid * size_per_cta;
+          if (((ctaid + 1) * size_per_cta < vb_size) && size_per_cta != 0) {
+            m_gpu->perf_memcpy_to_gpu(start_addr, size_per_cta, true);
+            // printf("launching L2 prefetching at: %x , %u bytes\n",
+            // start_addr,
+            //        size_per_cta);
+          }
+        }
+      }
+        m_core[core]->issue_block2core(*kernel);
         num_blocks_issued++;
         m_cta_issue_next_core = core;
         break;
       }
-    }
   }
 
   return num_blocks_issued;
@@ -4856,47 +5269,57 @@ void simt_core_cluster::get_cache_stats(cache_stats &cs) const {
     m_core[i]->get_cache_stats(cs);
   }
 }
+void simt_core_cluster::get_unit_throughput(std::vector<unsigned> &aggregated) {
+  for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
+    m_core[i]->get_unit_throughput(aggregated);
+  }
+}
+void simt_core_cluster::get_unit_throughput_visual(std::vector<unsigned> &aggregated) {
+  for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
+    m_core[i]->get_unit_throughput_visual(aggregated);
+  }
+}
 
-void simt_core_cluster::get_L1I_sub_stats(struct cache_sub_stats &css) const {
+void simt_core_cluster::get_L1I_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
   struct cache_sub_stats temp_css;
   struct cache_sub_stats total_css;
   temp_css.clear();
   total_css.clear();
   for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
-    m_core[i]->get_L1I_sub_stats(temp_css);
+    m_core[i]->get_L1I_sub_stats(kernel_id, temp_css);
     total_css += temp_css;
   }
   css = total_css;
 }
-void simt_core_cluster::get_L1D_sub_stats(struct cache_sub_stats &css) const {
+void simt_core_cluster::get_L1D_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
   struct cache_sub_stats temp_css;
   struct cache_sub_stats total_css;
   temp_css.clear();
   total_css.clear();
   for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
-    m_core[i]->get_L1D_sub_stats(temp_css);
+    m_core[i]->get_L1D_sub_stats(kernel_id,temp_css);
     total_css += temp_css;
   }
   css = total_css;
 }
-void simt_core_cluster::get_L1C_sub_stats(struct cache_sub_stats &css) const {
+void simt_core_cluster::get_L1C_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
   struct cache_sub_stats temp_css;
   struct cache_sub_stats total_css;
   temp_css.clear();
   total_css.clear();
   for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
-    m_core[i]->get_L1C_sub_stats(temp_css);
+    m_core[i]->get_L1C_sub_stats(kernel_id,temp_css);
     total_css += temp_css;
   }
   css = total_css;
 }
-void simt_core_cluster::get_L1T_sub_stats(struct cache_sub_stats &css) const {
+void simt_core_cluster::get_L1T_sub_stats(unsigned kernel_id, struct cache_sub_stats &css) const {
   struct cache_sub_stats temp_css;
   struct cache_sub_stats total_css;
   temp_css.clear();
   total_css.clear();
   for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
-    m_core[i]->get_L1T_sub_stats(temp_css);
+    m_core[i]->get_L1T_sub_stats(kernel_id,temp_css);
     total_css += temp_css;
   }
   css = total_css;
