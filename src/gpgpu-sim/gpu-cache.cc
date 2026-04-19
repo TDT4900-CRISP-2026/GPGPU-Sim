@@ -396,7 +396,7 @@ enum cache_request_status tag_array::probe(new_addr_type addr, unsigned &idx,
       }
 
       // if ((!line->is_modified_line() ||
-      //     dirty_line_percentage >= m_config.m_wr_percent) || eligible) { 
+      //     dirty_line_percentage >= m_config.m_wr_percent) || eligible) {
       // eligible = true;
       if (eligible) {
         all_reserved = false;
@@ -1032,9 +1032,10 @@ cache_stats &cache_stats::operator+=(const cache_stats &cs) {
 void cache_stats::print_stats(unsigned kernel_id, FILE *fout,
                               const char *cache_name) const {
   ///
-  /// Print out each non-zero cache statistic for every memory access type and
-  /// status "cache_name" defaults to "Cache_stats" when no argument is
-  /// provided, otherwise the provided name is used. The printed format is
+  /// For a given CUDA stream, print out each non-zero cache statistic for every
+  /// memory access type and status "cache_name" defaults to "Cache_stats" when
+  /// no argument is provided, otherwise the provided name is used. The printed
+  /// format is
   /// "<cache_name>[<request_type>][<request_status>] = <stat_value>"
   ///
   std::vector<unsigned> total_access;
@@ -1052,12 +1053,6 @@ void cache_stats::print_stats(unsigned kernel_id, FILE *fout,
         // so its already included in the SECTOR_MISS
         total_access[type] += m_stats[kernel_id][type][status];
     }
-  }
-  for (unsigned type = 0; type < NUM_MEM_ACCESS_TYPE; ++type) {
-    if (total_access[type] > 0)
-      fprintf(fout, "\t%s[%s][%s] = %u\n", m_cache_name.c_str(),
-              mem_access_type_str((enum mem_access_type)type), "TOTAL_ACCESS",
-              total_access[type]);
   }
 }
 
@@ -1407,6 +1402,50 @@ void baseline_cache::display_state(FILE *fp) const {
   fprintf(fp, "\n");
 }
 
+void baseline_cache::inc_aggregated_stats(cache_request_status status,
+                                          cache_request_status cache_status,
+                                          mem_fetch *mf,
+                                          enum cache_gpu_level level) {
+  if (level == L1_GPU_CACHE) {
+    m_gpu->aggregated_l1_stats.inc_stats(
+        mf->get_streamID(), mf->get_access_type(),
+        m_gpu->aggregated_l1_stats.select_stats_status(status, cache_status));
+  } else if (level == L2_GPU_CACHE) {
+    m_gpu->aggregated_l2_stats.inc_stats(
+        mf->get_streamID(), mf->get_access_type(),
+        m_gpu->aggregated_l2_stats.select_stats_status(status, cache_status));
+  }
+}
+
+void baseline_cache::inc_aggregated_fail_stats(
+    cache_request_status status, cache_request_status cache_status,
+    mem_fetch *mf, enum cache_gpu_level level) {
+  if (level == L1_GPU_CACHE) {
+    m_gpu->aggregated_l1_stats.inc_fail_stats(
+        mf->get_streamID(), mf->get_access_type(),
+        m_gpu->aggregated_l1_stats.select_stats_status(status, cache_status));
+  } else if (level == L2_GPU_CACHE) {
+    m_gpu->aggregated_l2_stats.inc_fail_stats(
+        mf->get_streamID(), mf->get_access_type(),
+        m_gpu->aggregated_l2_stats.select_stats_status(status, cache_status));
+  }
+}
+
+void baseline_cache::inc_aggregated_stats_pw(cache_request_status status,
+                                             cache_request_status cache_status,
+                                             mem_fetch *mf,
+                                             enum cache_gpu_level level) {
+  if (level == L1_GPU_CACHE) {
+    m_gpu->aggregated_l1_stats.inc_stats_pw(
+        mf->get_streamID(), mf->get_access_type(),
+        m_gpu->aggregated_l1_stats.select_stats_status(status, cache_status));
+  } else if (level == L2_GPU_CACHE) {
+    m_gpu->aggregated_l2_stats.inc_stats_pw(
+        mf->get_streamID(), mf->get_access_type(),
+        m_gpu->aggregated_l2_stats.select_stats_status(status, cache_status));
+  }
+}
+
 /// Read miss handler without writeback
 void baseline_cache::send_read_request(new_addr_type addr,
                                        new_addr_type block_addr,
@@ -1478,7 +1517,7 @@ void baseline_cache::send_read_request(new_addr_type addr,
   } else if (!mshr_hit && !mshr_avail) {
     m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                            MSHR_ENRTY_FAIL);
-    if (is_L1()) { 
+    if (is_L1()) {
       m_gpu->aggregated_l1_stats.inc_fail_stats(
           mf->get_kernel_uid(), mf->get_access_type(), MSHR_ENRTY_FAIL);
     } else if(is_L2()) {
@@ -1649,7 +1688,7 @@ enum cache_request_status data_cache::wr_miss_wa_naive(
     } else if (mshr_hit && !mshr_avail) {
       m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                              MSHR_MERGE_ENRTY_FAIL);
-      if (is_L1()) { 
+      if (is_L1()) {
         m_gpu->aggregated_l1_stats.inc_fail_stats(
             mf->get_kernel_uid(), mf->get_access_type(), MSHR_MERGE_ENRTY_FAIL);
       } else if (is_L2()) {
@@ -1659,10 +1698,10 @@ enum cache_request_status data_cache::wr_miss_wa_naive(
     } else if (!mshr_hit && !mshr_avail) {
       m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                              MSHR_ENRTY_FAIL);
-      if (is_L1()) { 
+      if (is_L1()) {
         m_gpu->aggregated_l1_stats.inc_fail_stats(
             mf->get_kernel_uid(), mf->get_access_type(), MSHR_ENRTY_FAIL);
-      } else if (is_L2()) { 
+      } else if (is_L2()) {
         m_gpu->aggregated_l2_stats.inc_fail_stats(
             mf->get_kernel_uid(), mf->get_access_type(), MSHR_ENRTY_FAIL);
       }
@@ -1853,8 +1892,8 @@ enum cache_request_status data_cache::wr_miss_wa_fetch_on_write(
         mf->get_access_sector_mask(), m_gpu->gpgpu_ctx);
 
     mem_fetch *n_mf = new mem_fetch(
-        *ma, NULL, mf->get_ctrl_size(), mf->get_wid(), mf->get_sid(),
-        mf->get_tpc(), mf->get_mem_config(),
+        *ma, NULL, mf->get_streamID(), mf->get_ctrl_size(), mf->get_wid(),
+        mf->get_sid(), mf->get_tpc(), mf->get_mem_config(),
         m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle, NULL, mf);
 
     new_addr_type block_addr = m_config.block_addr(addr);
@@ -1904,7 +1943,7 @@ enum cache_request_status data_cache::wr_miss_wa_lazy_fetch_on_read(
   if (miss_queue_full(0)) {
     m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                            MISS_QUEUE_FULL);
-    if (is_L1()) { 
+    if (is_L1()) {
       m_gpu->aggregated_l1_stats.inc_fail_stats(
           mf->get_kernel_uid(), mf->get_access_type(), MISS_QUEUE_FULL);
     } else if (is_L2()) {
@@ -2026,7 +2065,7 @@ enum cache_request_status data_cache::rd_miss_base(
     // (might need to generate two requests)
     m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                            MISS_QUEUE_FULL);
-    if (is_L1()) { 
+    if (is_L1()) {
       m_gpu->aggregated_l1_stats.inc_fail_stats(
           mf->get_kernel_uid(), mf->get_access_type(), MISS_QUEUE_FULL);
     } else if (is_L2()) {
@@ -2094,7 +2133,7 @@ enum cache_request_status read_only_cache::access(
       cache_status = RESERVATION_FAIL;
       m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                              MISS_QUEUE_FULL);
-      if (is_L1()) { 
+      if (is_L1()) {
         m_gpu->aggregated_l1_stats.inc_fail_stats(
             mf->get_kernel_uid(), mf->get_access_type(), MISS_QUEUE_FULL);
       } else if (is_L2()) {
@@ -2105,7 +2144,7 @@ enum cache_request_status read_only_cache::access(
   } else {
     m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                            LINE_ALLOC_FAIL);
-    if (is_L1()) { 
+    if (is_L1()) {
       m_gpu->aggregated_l1_stats.inc_fail_stats(
           mf->get_kernel_uid(), mf->get_access_type(), LINE_ALLOC_FAIL);
     } else if (is_L2()) {
@@ -2185,7 +2224,7 @@ enum cache_request_status data_cache::process_tag_probe(
       // lines are reserved)
       m_stats.inc_fail_stats(mf->get_kernel_uid(), mf->get_access_type(),
                              LINE_ALLOC_FAIL);
-      if (is_L1()) { 
+      if (is_L1()) {
         m_gpu->aggregated_l1_stats.inc_fail_stats(
             mf->get_kernel_uid(), mf->get_access_type(), LINE_ALLOC_FAIL);
       } else if (is_L2()) {
@@ -2225,7 +2264,7 @@ enum cache_request_status data_cache::access(new_addr_type addr, mem_fetch *mf,
       process_tag_probe(wr, probe_status, addr, cache_index, mf, time, events);
   m_stats.inc_stats(mf->get_kernel_uid(), mf->get_access_type(),
                     m_stats.select_stats_status(probe_status, access_status));
-  if (is_L1()) { 
+  if (is_L1()) {
     m_gpu->aggregated_l1_stats.inc_stats(
         mf->get_kernel_uid(), mf->get_access_type(),
         m_stats.select_stats_status(probe_status, access_status));
@@ -2342,6 +2381,7 @@ enum cache_request_status tex_cache::access(new_addr_type addr, mem_fetch *mf,
 
 void tex_cache::cycle() {
   // send next request to lower level of memory
+  // TODO: Use different full() for sst_mem_interface?
   if (!m_request_fifo.empty()) {
     mem_fetch *mf = m_request_fifo.peek();
     if (!m_memport->full(mf->get_ctrl_size(), false)) {
