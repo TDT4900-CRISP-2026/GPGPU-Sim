@@ -1658,7 +1658,7 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
     tot_kernel.execute_tot_struct += gcstack->execute_tot_struct;
   }
 
-  printf("\n\nSUM_SHADER_CORE__ID\n");
+  printf("\n\nSUM_SHADER_CORES\n");
   printf("-----------------------------------------------\n\n");
   gcstack_print_contents(&tot_kernel);
   printf("\n-----------------------------------------------");
