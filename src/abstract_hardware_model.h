@@ -387,11 +387,15 @@ class kernel_info_t {
   bool is_graphic_kernel;
   unsigned prerequisite_kernel;
 
+ private:
+  GCSTACK_GLOBAL_KERNEL gcstack_kernel_map;
+
  public:
-  GCSTACK_GLOBAL gcstack;
-  GCSTACK_DEBUG gcstack_debug;
-  GCSTACK_ISSUE gcstack_issue;
-  GCSTACK_EXECUTE gcstack_execute;
+  GCSTACK_SHADER_CORE* add_shader_core(unsigned m_sid) {
+      gcstack_kernel_map[m_sid] = GCSTACK_SHADER_CORE{};
+      return &gcstack_kernel_map[m_sid];
+  }
+  GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
 };
 
 class core_config {
