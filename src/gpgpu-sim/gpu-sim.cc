@@ -1599,6 +1599,72 @@ void gpgpu_sim::clear_executed_kernel_info() {
   m_executed_kernel_names.clear();
   m_executed_kernel_uids.clear();
 }
+
+void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE *gcstack) {
+  printf("gcstack_base = %12.4f\n",       (float) gcstack->base);
+  printf("gcstack_idle = %12.4f\n",       (float) gcstack->idle);
+  printf("gcstack_finished = %12.4f\n",    (float) gcstack->finished);
+  printf("gcstack_empty_ibuf = %12.4f\n", (float) gcstack->empty_ibuf);
+  printf("gcstack_last_ins = %12.4f\n",   (float) gcstack->last_ins);
+  printf("gcstack_sync = %12.4f\n",       (float) gcstack->sync);
+  printf("gcstack_control = %12.4f\n",    (float) gcstack->control);
+  printf("gcstack_mem_data = %12.4f\n",   (float) gcstack->mem_data);
+  printf("gcstack_com_data = %12.4f\n",   (float) gcstack->com_data);
+  printf("gcstack_mem_struct = %12.4f\n", (float) gcstack->mem_struct);
+  printf("gcstack_com_struct = %12.4f\n", (float) gcstack->com_struct);
+  printf("gcstack_tot = %12.4f\n",        (float) gcstack->tot);
+
+  float diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished
+    - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
+    - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
+
+  printf("gcstack_diff = %12.4f\n\n\n", diff);
+  printf("tot_struct_ISSUE = %12.4f\n", gcstack->issue_tot_struct);
+  printf("tot_struct_EXECUTE = %12.4f\n", gcstack->execute_tot_struct);
+}
+
+
+void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
+
+  kernel_info_t *k = m_uid_to_kernel_info[kernel_id];
+  GCSTACK_GLOBAL_KERNEL *map = k->get_gcstack_kernel_map();
+  GCSTACK_SHADER_CORE tot_kernel = GCSTACK_SHADER_CORE{};
+
+  printf("\n\n\n========= GCStack CPI Stack Metrics =========\n\n\n");
+
+  for (auto it = map->begin(); it != map->end(); ++it) {
+    unsigned m_sid = it->first;
+    GCSTACK_SHADER_CORE *gcstack = &it->second;
+
+    printf("\n\nSHADER_CORE__ID%d\n", m_sid);
+    printf("-----------------------------------------------\n\n");
+    gcstack_print_contents(gcstack);
+    printf("\n-----------------------------------------------");
+
+    tot_kernel.base += gcstack->base;
+    tot_kernel.idle += gcstack->idle;
+    tot_kernel.finished += gcstack->finished;
+    tot_kernel.empty_ibuf += gcstack->empty_ibuf;
+    tot_kernel.last_ins += gcstack->last_ins;
+    tot_kernel.sync += gcstack->sync;
+    tot_kernel.control += gcstack->control;
+    tot_kernel.mem_data += gcstack->mem_data;
+    tot_kernel.com_data += gcstack->com_data;
+    tot_kernel.mem_struct += gcstack->mem_struct;
+    tot_kernel.com_struct += gcstack->com_struct;
+    tot_kernel.tot += gcstack->tot;
+    tot_kernel.issue_tot_struct += gcstack->issue_tot_struct;
+    tot_kernel.execute_tot_struct += gcstack->execute_tot_struct;
+  }
+
+  printf("\n\nSUM_SHADER_CORES\n");
+  printf("-----------------------------------------------\n\n");
+  gcstack_print_contents(&tot_kernel);
+  printf("\n-----------------------------------------------");
+  printf("\n\n\n=============================================\n\n\n");
+}
+
+
 void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   FILE *statfout = stdout;
 
@@ -1622,48 +1688,24 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("gpu_occupancy = %.4f%% \n", gpu_occupancy.get_occ_fraction() * 100);
   printf("gpu_tot_occupancy = %.4f%% \n", (gpu_occupancy + gpu_tot_occupancy).get_occ_fraction() * 100);
 
+  gpu_print_kernel_gcstack_stat(kernel_id);
 
-  printf("\n\n========= GCStack CPI Stack Metrics =========\n\n");
-  printf("gcstack_base = %12.4f\n",       (float) k->gcstack.base);
-  printf("gcstack_idle = %12.4f\n",       (float) k->gcstack.idle);
-  printf("gcstack_finished = %12.4f\n",    (float) k->gcstack.finished);
-  printf("gcstack_empty_ibuf = %12.4f\n", (float) k->gcstack.empty_ibuf);
-  printf("gcstack_last_ins = %12.4f\n",   (float) k->gcstack.last_ins);
-  printf("gcstack_sync = %12.4f\n",       (float) k->gcstack.sync);
-  printf("gcstack_control = %12.4f\n",    (float) k->gcstack.control);
-  printf("gcstack_mem_data = %12.4f\n",   (float) k->gcstack.mem_data);
-  printf("gcstack_com_data = %12.4f\n",   (float) k->gcstack.com_data);
-  printf("gcstack_mem_struct = %12.4f\n", (float) k->gcstack.mem_struct);
-  printf("gcstack_com_struct = %12.4f\n", (float) k->gcstack.com_struct);
-  printf("gcstack_tot = %12.4f\n",        (float) k->gcstack.tot);
+  // printf("\n\n========= GCStack CPI DEBUG =========\n\n");
+  // k->gcstack_debug.issue_kernel_not_null /= 4;
+  // printf("execute_kernel_not_null = %12.4f\n", (float) k->gcstack_debug.execute_kernel_not_null);
+  // printf("issue_kernel_not_null = %12.4f\n",   (float) k->gcstack_debug.issue_kernel_not_null);
+  // printf("diff_kernel_not_null = %12.4f\n",   (float) (k->gcstack_debug.issue_kernel_not_null - k->gcstack_debug.execute_kernel_not_null));
 
-  float diff = k->gcstack.tot - k->gcstack.base
-    - k->gcstack.idle - k->gcstack.finished - k->gcstack.empty_ibuf
-    - k->gcstack.last_ins - k->gcstack.sync - k->gcstack.control
-    - k->gcstack.mem_data - k->gcstack.com_data - k->gcstack.mem_struct
-    - k->gcstack.com_struct;
-
-  printf("gcstack_diff = %12.4f\n\n\n", diff);
-  printf("tot_struct_ISSUE = %12.4f\n", k->gcstack.issue_tot_struct);
-  printf("tot_struct_EXECUTE = %12.4f\n", k->gcstack.execute_tot_struct);
-  printf("\n\n=============================================\n\n");
-
-  printf("\n\n========= GCStack CPI DEBUG =========\n\n");
-  k->gcstack_debug.issue_kernel_not_null /= 4;
-  printf("execute_kernel_not_null = %12.4f\n", (float) k->gcstack_debug.execute_kernel_not_null);
-  printf("issue_kernel_not_null = %12.4f\n",   (float) k->gcstack_debug.issue_kernel_not_null);
-  printf("diff_kernel_not_null = %12.4f\n",   (float) (k->gcstack_debug.issue_kernel_not_null - k->gcstack_debug.execute_kernel_not_null));
-
-  printf("execute_n_warp_slots_null = %12.4f\n",   (float) k->gcstack_debug.execute_n_warp_slots_null);
-  printf("issue_n_warp_slots_null = %12.4f\n",   (float) k->gcstack_debug.issue_n_warp_slots_null);
-  printf("diff_n_warp_slots_null = %12.4f\n",   (float) (k->gcstack_debug.issue_n_warp_slots_null - k->gcstack_debug.execute_n_warp_slots_null));
+  // printf("execute_n_warp_slots_null = %12.4f\n",   (float) k->gcstack_debug.execute_n_warp_slots_null);
+  // printf("issue_n_warp_slots_null = %12.4f\n",   (float) k->gcstack_debug.issue_n_warp_slots_null);
+  // printf("diff_n_warp_slots_null = %12.4f\n",   (float) (k->gcstack_debug.issue_n_warp_slots_null - k->gcstack_debug.execute_n_warp_slots_null));
 
 
-  printf("execute_mem_struct = %12.4f\n",   (float) k->gcstack_debug.execute_mem_struct);
-  printf("execute_com_struct = %12.4f\n",   (float) k->gcstack_debug.execute_com_struct);
-  printf("execute_inst_was_issued = %12.4f\n",   (float) k->gcstack_debug.execute_inst_was_issued);
-  printf("execute_inst_was_not_issued = %12.4f\n",   (float) k->gcstack_debug.execute_inst_was_not_issued);
-  printf("\n\n=============================================\n\n");
+  // printf("execute_mem_struct = %12.4f\n",   (float) k->gcstack_debug.execute_mem_struct);
+  // printf("execute_com_struct = %12.4f\n",   (float) k->gcstack_debug.execute_com_struct);
+  // printf("execute_inst_was_issued = %12.4f\n",   (float) k->gcstack_debug.execute_inst_was_issued);
+  // printf("execute_inst_was_not_issued = %12.4f\n",   (float) k->gcstack_debug.execute_inst_was_not_issued);
+  // printf("\n\n=============================================\n\n");
 
   fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);
 
@@ -2275,11 +2317,12 @@ void shader_core_ctx::issue_block2core(kernel_info_t &kernel) {
     set_max_cta(kernel);
   else {
     assert(occupy_shader_resource_1block(kernel, true));
-    if (kernel.is_graphic_kernel) {
-      m_running_graphics = &kernel;
-    } else {
-      m_running_compute = &kernel;
-    }
+    set_kernel(&kernel, kernel.is_graphic_kernel);
+    // if (kernel.is_graphic_kernel) {
+    //   m_running_graphics = &kernel;
+    // } else {
+    //   m_running_compute = &kernel;
+    // }
   }
   kernel_uid = kernel.get_uid();
   kernel.inc_running();

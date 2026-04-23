@@ -2145,9 +2145,26 @@ class shader_core_ctx : public core_t {
   void set_kernel(kernel_info_t *k) {
     assert(k);
     m_kernel = k;
+    gcstack = k->add_shader_core(m_sid);
     //        k->inc_running();
     printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
+
+  void set_kernel(kernel_info_t *k, bool is_graphics) {
+    if (is_graphics) {
+      m_running_graphics = k;
+    } else {
+      m_running_compute = k;
+    }
+    m_kernel = k;
+    gcstack = k->add_shader_core(m_sid);
+  }
+
+ public:
+  GCSTACK_SHADER_CORE *gcstack;
+  GCSTACK_EXECUTE gcstack_execute;
+
+ public:
   PowerscalingCoefficients *scaling_coeffs;
   // accessors
   bool fetch_unit_response_buffer_full() const;
