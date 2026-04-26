@@ -1228,7 +1228,8 @@ void shader_core_ctx::issue() {
 // fGCStack
 void scheduler_unit::cycle() {
 
-  kernel_info_t *m_kernel = m_shader->m_gpu->kernel_lookup(m_shader->kernel_uid);
+  // kernel_info_t *m_kernel = m_shader->m_gpu->kernel_lookup(m_shader->kernel_uid);
+  kernel_info_t *m_kernel = m_shader->get_kernel();
 
   GCSTACK_ISSUE gcstack_issue = GCSTACK_ISSUE{};
 
@@ -1680,7 +1681,8 @@ void shader_core_ctx::execute() {
 
   bool execute_did_not_stall = false;
 
-  kernel_info_t *this_kernel = m_gpu->kernel_lookup(kernel_uid);
+  //kernel_info_t *this_kernel = m_gpu->kernel_lookup(kernel_uid);
+  kernel_info_t *this_kernel = m_kernel;
   gcstack_execute = GCSTACK_EXECUTE{};
   // this_kernel->gcstack_debug.execute_kernel_not_null++;
 
