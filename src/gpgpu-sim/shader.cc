@@ -1244,12 +1244,15 @@ void scheduler_unit::cycle() {
   unsigned sc_mem = 0;
   unsigned sc_com = 0;
 
+  unsigned n_warps = 0;
 
   order_warps();
 
   std::vector<shd_warp_t *>::const_iterator iter;
 
   for (iter = m_next_cycle_prioritized_warps.begin(); iter != m_next_cycle_prioritized_warps.end(); iter++) {
+
+    n_warps++;
 
     GCSTACK stall_cause = GCSTACK::NO_STALL;
 
@@ -1642,33 +1645,41 @@ void scheduler_unit::cycle() {
 
     std::size_t n_warp_slots = m_shader->m_stats->n_warp_slots;
 
+    std::size_t tot_warps = n_warps * m_config->num_shader();
+
+    // unsigned n_cores = m_config->gpgpu_num_sched_per_core * m_config->num_shader();
+
+    unsigned n_schedulers = m_config->gpgpu_num_sched_per_core;
+    unsigned n_tot_warps  = n_schedulers * n_warps;
+
     // if (n_warp_slots == 0) m_kernel->gcstack_debug.issue_n_warp_slots_null++;
 
-    gcstack->idle       += (double) gcstack_issue.idle / n_warp_slots;
-    gcstack->finished    += (double) gcstack_issue.finished / n_warp_slots;
-    gcstack->empty_ibuf += (double) gcstack_issue.empty_ibuf / n_warp_slots;
-    gcstack->last_ins   += (double) gcstack_issue.last_ins / n_warp_slots;
-    gcstack->sync       += (double) gcstack_issue.sync / n_warp_slots;
-    gcstack->control    += (double) gcstack_issue.control / n_warp_slots;
-    gcstack->mem_data   += (double) gcstack_issue.mem_data / n_warp_slots;
-    gcstack->com_data   += (double) gcstack_issue.com_data / n_warp_slots;
+    gcstack->base       += (double) gcstack_issue.base / n_schedulers;
+    gcstack->idle       += (double) gcstack_issue.idle / n_tot_warps;
+    gcstack->finished    += (double) gcstack_issue.finished / n_tot_warps;
+    gcstack->empty_ibuf += (double) gcstack_issue.empty_ibuf / n_tot_warps;
+    gcstack->last_ins   += (double) gcstack_issue.last_ins / n_tot_warps;
+    gcstack->sync       += (double) gcstack_issue.sync / n_tot_warps;
+    gcstack->control    += (double) gcstack_issue.control / n_tot_warps;
+    gcstack->mem_data   += (double) gcstack_issue.mem_data / n_tot_warps;
+    gcstack->com_data   += (double) gcstack_issue.com_data / n_tot_warps;
 
     // Split issue-stage structural hazards into mem/compute using execute proportions.
     // Do NOT accumulate gcstack_execute counts directly — execute() runs once per SM
     // cycle but scheduler::cycle() runs once per scheduler (4x), so direct accumulation
     // would overcount by the number of non-issuing schedulers.
-    local_cycle issue_struct   = gcstack_issue.tot_struct;
-    local_cycle execute_mem    = m_shader->gcstack_execute.mem_struct;
-    local_cycle execute_com    = m_shader->gcstack_execute.com_struct;
-    local_cycle execute_total  = execute_mem + execute_com;
+    double issue_struct   = gcstack_issue.tot_struct / n_tot_warps;
+    double execute_mem    = m_shader->gcstack_execute.mem_struct / n_tot_warps;
+    double execute_com    = m_shader->gcstack_execute.com_struct / n_tot_warps;
+    double execute_total  = execute_mem + execute_com;
 
-    double struct_per_slot = (double) issue_struct / n_warp_slots;
-    double mem_portion     = (execute_total > 0) ? (double) execute_mem / execute_total : 0.0;
-    double com_portion     = (execute_total > 0) ? (double) execute_com / execute_total : 1.0;
+    double mem_portion     = (execute_total > 0) ? execute_mem / execute_total : 0.0;
+    double com_portion     = (execute_total > 0) ? execute_com / execute_total : 1.0;
 
-    gcstack->mem_struct       += struct_per_slot * mem_portion;
-    gcstack->com_struct       += struct_per_slot * com_portion;
-    gcstack->issue_tot_struct += struct_per_slot;
+    gcstack->mem_struct         += issue_struct * mem_portion;
+    gcstack->com_struct         += issue_struct * com_portion;
+    gcstack->issue_tot_struct   += issue_struct;
+    gcstack->execute_tot_struct += m_shader->gcstack_execute.tot_struct / n_tot_warps;
   }
   // Todo: gcstack_diff blir ikke 0. Mistenker det har noe med mem_struct og com_struct. De blir bare 0 i output.
   // Todo: Derfor burde vi introdusere en tot_struct i både issue og execute, og printe ut disse sammen med resten.
@@ -1775,7 +1786,6 @@ void shader_core_ctx::execute() {
   // }
 
   std::vector<GCSTACK>::const_iterator event;
-  std::size_t n_warp_slots = m_stats->n_warp_slots;
 
   // if (n_warp_slots == 0) this_kernel->gcstack_debug.execute_n_warp_slots_null++;
 
@@ -1798,9 +1808,9 @@ void shader_core_ctx::execute() {
 
   // Accumulate execute_tot_struct here (once per SM per cycle), not in
   // scheduler_unit::cycle() which runs once per scheduler (4x per SM cycle).
-  if (n_warp_slots != 0) {
-    gcstack->execute_tot_struct += (double) gcstack_execute.tot_struct / n_warp_slots;
-  }
+  // if (n_warp_slots != 0) {
+  //   gcstack->execute_tot_struct += (double) gcstack_execute.tot_struct / n_warp_slots;
+  // }
 }
 
 

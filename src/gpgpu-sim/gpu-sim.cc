@@ -1657,6 +1657,24 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
     tot_kernel.execute_tot_struct += gcstack->execute_tot_struct;
   }
 
+  unsigned n_cores =  m_config.num_shader();
+
+  tot_kernel.base /= n_cores;
+  tot_kernel.idle /= n_cores;
+  tot_kernel.finished /= n_cores;
+  tot_kernel.empty_ibuf /= n_cores;
+  tot_kernel.last_ins /= n_cores;
+  tot_kernel.sync /= n_cores;
+  tot_kernel.control /= n_cores;
+  tot_kernel.mem_data /= n_cores;
+  tot_kernel.com_data /= n_cores;
+  tot_kernel.mem_struct /= n_cores;
+  tot_kernel.com_struct /= n_cores;
+  tot_kernel.tot /= n_cores;
+  tot_kernel.issue_tot_struct /= n_cores;
+  tot_kernel.execute_tot_struct /= n_cores;
+
+
   printf("\n\nSUM_SHADER_CORES\n");
   printf("-----------------------------------------------\n\n");
   gcstack_print_contents(&tot_kernel);
