@@ -1645,11 +1645,11 @@ void scheduler_unit::cycle() {
 
     std::size_t n_warp_slots = m_shader->m_stats->n_warp_slots;
 
-    std::size_t tot_warps = n_warps * m_config->num_shader();
+    std::size_t tot_warps = n_warps * m_shader->m_config->num_shader();
 
     // unsigned n_cores = m_config->gpgpu_num_sched_per_core * m_config->num_shader();
 
-    unsigned n_schedulers = m_config->gpgpu_num_sched_per_core;
+    unsigned n_schedulers = m_shader->m_config->gpgpu_num_sched_per_core;
     unsigned n_tot_warps  = n_schedulers * n_warps;
 
     // if (n_warp_slots == 0) m_kernel->gcstack_debug.issue_n_warp_slots_null++;

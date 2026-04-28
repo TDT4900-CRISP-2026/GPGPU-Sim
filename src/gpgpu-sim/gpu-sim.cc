@@ -1657,7 +1657,7 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
     tot_kernel.execute_tot_struct += gcstack->execute_tot_struct;
   }
 
-  unsigned n_cores =  m_config.num_shader();
+  unsigned n_cores = m_shader_config->num_shader();
 
   tot_kernel.base /= n_cores;
   tot_kernel.idle /= n_cores;
