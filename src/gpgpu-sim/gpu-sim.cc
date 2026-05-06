@@ -1600,27 +1600,27 @@ void gpgpu_sim::clear_executed_kernel_info() {
   m_executed_kernel_uids.clear();
 }
 
-void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE *gcstack) {
-  printf("gcstack_base = %12.4f\n",       (float) gcstack->base);
-  printf("gcstack_idle = %12.4f\n",       (float) gcstack->idle);
-  printf("gcstack_finished = %12.4f\n",    (float) gcstack->finished);
-  printf("gcstack_empty_ibuf = %12.4f\n", (float) gcstack->empty_ibuf);
-  printf("gcstack_last_ins = %12.4f\n",   (float) gcstack->last_ins);
-  printf("gcstack_sync = %12.4f\n",       (float) gcstack->sync);
-  printf("gcstack_control = %12.4f\n",    (float) gcstack->control);
-  printf("gcstack_mem_data = %12.4f\n",   (float) gcstack->mem_data);
-  printf("gcstack_com_data = %12.4f\n",   (float) gcstack->com_data);
-  printf("gcstack_mem_struct = %12.4f\n", (float) gcstack->mem_struct);
-  printf("gcstack_com_struct = %12.4f\n", (float) gcstack->com_struct);
-  printf("gcstack_tot = %12.4f\n",        (float) gcstack->tot);
+void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE *gcstack,const char *prefix) {
+  printf("%s_base = %12.4f\n",       prefix, (float) gcstack->base);
+  printf("%s_idle = %12.4f\n",       prefix, (float) gcstack->idle);
+  printf("%s_finished = %12.4f\n",    prefix, (float) gcstack->finished);
+  printf("%s_empty_ibuf = %12.4f\n", prefix, (float) gcstack->empty_ibuf);
+  printf("%s_last_ins = %12.4f\n",   prefix, (float) gcstack->last_ins);
+  printf("%s_sync = %12.4f\n",       prefix, (float) gcstack->sync);
+  printf("%s_control = %12.4f\n",    prefix, (float) gcstack->control);
+  printf("%s_mem_data = %12.4f\n",   prefix, (float) gcstack->mem_data);
+  printf("%s_com_data = %12.4f\n",   prefix, (float) gcstack->com_data);
+  printf("%s_mem_struct = %12.4f\n", prefix, (float) gcstack->mem_struct);
+  printf("%s_com_struct = %12.4f\n", prefix, (float) gcstack->com_struct);
+  printf("%s_tot = %12.4f\n",        prefix, (float) gcstack->tot);
 
   float diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished
     - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
     - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
 
-  printf("gcstack_diff = %12.4f\n\n\n", diff);
-  printf("tot_struct_ISSUE = %12.4f\n", gcstack->issue_tot_struct);
-  printf("tot_struct_EXECUTE = %12.4f\n", gcstack->execute_tot_struct);
+  printf("%s_diff = %12.4f\n\n\n",           prefix, diff);
+  printf("%s_tot_struct_ISSUE = %12.4f\n",   prefix, gcstack->issue_tot_struct);
+  printf("%s_tot_struct_EXECUTE = %12.4f\n", prefix, gcstack->execute_tot_struct);
 }
 
 
@@ -1638,7 +1638,7 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
 
     printf("\n\nSHADER_CORE__ID%d\n", m_sid);
     printf("-----------------------------------------------\n\n");
-    gcstack_print_contents(gcstack);
+    gcstack_print_contents(gcstack, "gcstack");
     printf("\n-----------------------------------------------");
 
     tot_kernel.base += gcstack->base;
@@ -1659,7 +1659,7 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
 
   printf("\n\nSUM_SHADER_CORES\n");
   printf("-----------------------------------------------\n\n");
-  gcstack_print_contents(&tot_kernel);
+  gcstack_print_contents(&tot_kernel, "gcstack_kernel");
   printf("\n-----------------------------------------------");
   printf("\n\n\n=============================================\n\n\n");
 }
