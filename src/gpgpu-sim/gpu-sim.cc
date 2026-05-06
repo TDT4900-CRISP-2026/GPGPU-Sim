@@ -1606,6 +1606,27 @@ static inline bool safe_division(double numerator, double denominator, double *r
   return true;
 }
 
+#ifdef GCSTACK_SUM_ALL
+
+static inline gc_sum_shader_core_events(GCSTACK_SHADER_CORE *tot_kernel, GCSTACK_SHADER_CORE *gcstack, bool include_tot) {
+  if (include_tot) tot_kernel->tot += gcstack->tot;
+  tot_kernel->base += gcstack->base;
+  tot_kernel->idle += gcstack->idle;
+  tot_kernel->finished += gcstack->finished;
+  tot_kernel->empty_ibuf += gcstack->empty_ibuf;
+  tot_kernel->last_ins += gcstack->last_ins;
+  tot_kernel->sync += gcstack->sync;
+  tot_kernel->control += gcstack->control;
+  tot_kernel->mem_data += gcstack->mem_data;
+  tot_kernel->com_data += gcstack->com_data;
+  tot_kernel->mem_struct += gcstack->mem_struct;
+  tot_kernel->com_struct += gcstack->com_struct;
+  tot_kernel->issue_tot_struct += gcstack->issue_tot_struct;
+  tot_kernel->execute_tot_struct += gcstack->execute_tot_struct;
+}
+
+#endif
+
 void kernel_info_t::gc_kernel_cycle() {
   double scaling_factor;
 
@@ -1626,6 +1647,8 @@ void kernel_info_t::gc_kernel_cycle() {
   gcstack_kernel_level.com_struct         += scaling_factor * gcstack_kernel_current_cycle.com_struct;
   gcstack_kernel_level.issue_tot_struct   += scaling_factor * gcstack_kernel_current_cycle.issue_tot_struct;
   gcstack_kernel_level.execute_tot_struct += scaling_factor * gcstack_kernel_current_cycle.execute_tot_struct;
+
+  if (!gcstack_kernel_level.kernel_uid) gcstack_kernel_level.kernel_uid = m_uid;
 }
 
 void kernel_info_t::gc_reset_kernel_cycle_counter() {
@@ -2606,7 +2629,7 @@ void gpgpu_sim::cycle() {
     m_power_stats->pwr_mem_stat->core_cache_stats[CURRENT_STAT_IDX].clear();
     std::vector<kernel_info_t *>::const_iterator k;
     for (k = m_running_kernels.begin(); k != m_running_kernels.end(); k++) {
-      (*k)->gc_reset_kernel_cycle_counter();
+      if (*k) (*k)->gc_reset_kernel_cycle_counter();
     }
     for (unsigned i = 0; i < m_shader_config->n_simt_clusters; i++) {
       if (m_cluster[i]->get_not_completed() || get_more_cta_left()) {
@@ -2626,7 +2649,7 @@ void gpgpu_sim::cycle() {
           gpu_occupancy.aggregate_theoretical_warp_slots);
     }
     for (k = m_running_kernels.begin(); k != m_running_kernels.end(); k++) {
-      (*k)->gc_kernel_cycle();
+      if (*k) (*k)->gc_kernel_cycle();
     }
     if (m_config.g_power_simulation_enabled) {
       m_power_stats->pwr_mem_stat->core_cache_stats[CURRENT_STAT_IDX] +=

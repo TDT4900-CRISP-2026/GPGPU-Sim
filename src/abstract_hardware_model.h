@@ -385,12 +385,14 @@ class kernel_info_t {
 
  private:
   GCSTACK_GLOBAL_KERNEL gcstack_kernel_map;
-  GCSTACK_SHADER_CORE gcstack_kernel_level;
+  GCSTACK_SHADER_CORE gcstack_kernel_level = GCSTACK_SHADER_CORE{};
 
  public:
   GCSTACK_SHADER_CORE* add_shader_core(unsigned m_sid) {
-      gcstack_kernel_map[m_sid] = GCSTACK_SHADER_CORE{};
-      gcstack_kernel_map[m_sid].kernel_uid = m_uid;
+      if (gcstack_kernel_map.find(m_sid) == gcstack_kernel_map.end()) {
+          gcstack_kernel_map[m_sid] = GCSTACK_SHADER_CORE{};
+          gcstack_kernel_map[m_sid].kernel_uid = m_uid;
+      }
       return &gcstack_kernel_map[m_sid];
   }
   GCSTACK_SHADER_CORE* get_kernel_level_gcstack() { return &gcstack_kernel_level; }

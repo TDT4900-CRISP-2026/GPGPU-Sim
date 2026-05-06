@@ -2146,6 +2146,8 @@ class shader_core_ctx : public core_t {
     assert(k);
     m_kernel = k;
     gcstack = k->add_shader_core(m_sid);
+    gc_active_kernels.clear();
+    gc_active_kernels.push_back(k);
     //        k->inc_running();
     printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
@@ -2157,7 +2159,11 @@ class shader_core_ctx : public core_t {
       m_running_compute = k;
     }
     m_kernel = k;
-    gcstack = k->add_shader_core(m_sid);
+    k->add_shader_core(m_sid);  // ensure SM entry exists
+    // Add to active kernels list without redirecting gcstack
+    bool found = false;
+    for (kernel_info_t *ak : gc_active_kernels) { if (ak == k) { found = true; break; } }
+    if (!found) gc_active_kernels.push_back(k);
   }
 
   kernel_info_t *gc_get_kernel();
@@ -2165,6 +2171,7 @@ class shader_core_ctx : public core_t {
  public:
   GCSTACK_SHADER_CORE *gcstack;
   GCSTACK_EXECUTE gcstack_execute;
+  std::vector<kernel_info_t*> gc_active_kernels;
 
  public:
   PowerscalingCoefficients *scaling_coeffs;

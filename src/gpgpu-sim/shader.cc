@@ -1609,10 +1609,12 @@ void scheduler_unit::cycle() {
 
   GCSTACK_SHADER_CORE *gcstack = m_shader->gcstack;
   gcstack->tot++;
+  m_kernel->gcstack_kernel_current_cycle.tot++;
   // gcstack_debug.issue_kernel_not_null++;
 
   if (issued_inst) {
     gcstack->base++;
+    m_kernel->gcstack_kernel_current_cycle.base++;
   } else {
     std::vector<GCSTACK>::const_iterator event;
 
@@ -1663,6 +1665,17 @@ void scheduler_unit::cycle() {
     gcstack->mem_data   += (double) gcstack_issue.mem_data / n_warp_slots;
     gcstack->com_data   += (double) gcstack_issue.com_data / n_warp_slots;
 
+
+
+    m_kernel->gcstack_kernel_current_cycle.idle       += (double) gcstack_issue.idle / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.finished    += (double) gcstack_issue.finished / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.empty_ibuf += (double) gcstack_issue.empty_ibuf / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.last_ins   += (double) gcstack_issue.last_ins / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.sync       += (double) gcstack_issue.sync / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.control    += (double) gcstack_issue.control / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.mem_data   += (double) gcstack_issue.mem_data / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.com_data   += (double) gcstack_issue.com_data / n_warp_slots;
+
     // Split issue-stage structural hazards into mem/compute using execute proportions.
     // Do NOT accumulate gcstack_execute counts directly — execute() runs once per SM
     // cycle but scheduler::cycle() runs once per scheduler (4x), so direct accumulation
@@ -1679,6 +1692,10 @@ void scheduler_unit::cycle() {
     gcstack->mem_struct       += struct_per_slot * mem_portion;
     gcstack->com_struct       += struct_per_slot * com_portion;
     gcstack->issue_tot_struct += struct_per_slot;
+
+    m_kernel->gcstack_kernel_current_cycle.mem_struct       += struct_per_slot * mem_portion;
+    m_kernel->gcstack_kernel_current_cycle.com_struct       += struct_per_slot * com_portion;
+    m_kernel->gcstack_kernel_current_cycle.issue_tot_struct += struct_per_slot;
   }
   // Todo: gcstack_diff blir ikke 0. Mistenker det har noe med mem_struct og com_struct. De blir bare 0 i output.
   // Todo: Derfor burde vi introdusere en tot_struct i både issue og execute, og printe ut disse sammen med resten.
@@ -1810,6 +1827,7 @@ void shader_core_ctx::execute() {
   // scheduler_unit::cycle() which runs once per scheduler (4x per SM cycle).
   if (n_warp_slots != 0) {
     gcstack->execute_tot_struct += (double) gcstack_execute.tot_struct / n_warp_slots;
+    m_kernel->gcstack_kernel_current_cycle.execute_tot_struct += (double) gcstack_execute.tot_struct / n_warp_slots;
   }
 }
 
