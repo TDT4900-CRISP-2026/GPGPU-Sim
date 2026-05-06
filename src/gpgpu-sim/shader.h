@@ -2160,6 +2160,8 @@ class shader_core_ctx : public core_t {
     gcstack = k->add_shader_core(m_sid);
   }
 
+  kernel_info_t *gc_get_kernel();
+
  public:
   GCSTACK_SHADER_CORE *gcstack;
   GCSTACK_EXECUTE gcstack_execute;

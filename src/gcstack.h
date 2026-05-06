@@ -70,6 +70,8 @@ struct GCSTACK_SHADER_CORE
 
     global_cycle issue_tot_struct = 0;      // Structural hazards in ISSUE-stage.
     global_cycle execute_tot_struct = 0;    // Structural hazards in EXECUTE-stage.
+
+    unsigned kernel_uid;
 };
 
 

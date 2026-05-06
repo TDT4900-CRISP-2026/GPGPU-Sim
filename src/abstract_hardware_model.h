@@ -388,6 +388,7 @@ class kernel_info_t {
  public:
   GCSTACK_SHADER_CORE* add_shader_core(unsigned m_sid) {
       gcstack_kernel_map[m_sid] = GCSTACK_SHADER_CORE{};
+      gcstack_kernel_map[m_sid].kernel_uid = m_uid;
       return &gcstack_kernel_map[m_sid];
   }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
