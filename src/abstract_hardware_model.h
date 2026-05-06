@@ -248,6 +248,7 @@ class kernel_info_t {
   void dec_running() {
     assert(m_num_cores_running > 0);
     m_num_cores_running--;
+    if (m_num_cores_running == 0) gc_kernel_cycle();
   }
   bool running() const { return m_num_cores_running > 0; }
   bool done() const { return no_more_ctas_to_run() && !running(); }
@@ -384,6 +385,7 @@ class kernel_info_t {
 
  private:
   GCSTACK_GLOBAL_KERNEL gcstack_kernel_map;
+  GCSTACK_SHADER_CORE gcstack_kernel_level;
 
  public:
   GCSTACK_SHADER_CORE* add_shader_core(unsigned m_sid) {
@@ -391,7 +393,11 @@ class kernel_info_t {
       gcstack_kernel_map[m_sid].kernel_uid = m_uid;
       return &gcstack_kernel_map[m_sid];
   }
+  GCSTACK_SHADER_CORE* get_kernel_level_gcstack() { return &gcstack_kernel_level; }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
+  GCSTACK_SHADER_CORE gcstack_kernel_current_cycle = GCSTACK_SHADER_CORE{};
+  void gc_kernel_cycle();
+  void gc_reset_kernel_cycle_counter();
 };
 
 class core_config {
