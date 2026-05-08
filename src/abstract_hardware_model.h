@@ -375,6 +375,7 @@ class kernel_info_t {
   unsigned long long start_cycle;
   unsigned long long end_cycle;
   unsigned m_launch_latency;
+  // Todo: Legg på en active-cycles her slik at vi kan telle antall sykler som kernelen faktisk ble jobbet med
 
   mutable bool cache_config_set;
 
@@ -385,19 +386,19 @@ class kernel_info_t {
 
  private:
   GCSTACK_GLOBAL_KERNEL gcstack_kernel_map;
-  GCSTACK_SHADER_CORE gcstack_kernel_level = GCSTACK_SHADER_CORE{};
+  GCSTACK_GLOBAL_KERNEL gcstack_shader_core_history;
+  GCSTACK_SHADER_CORE_KERNEL gcstack_kernel_level = GCSTACK_SHADER_CORE_KERNEL{};
 
  public:
-  GCSTACK_SHADER_CORE* add_shader_core(unsigned m_sid) {
-      if (gcstack_kernel_map.find(m_sid) == gcstack_kernel_map.end()) {
-          gcstack_kernel_map[m_sid] = GCSTACK_SHADER_CORE{};
-          gcstack_kernel_map[m_sid].kernel_uid = m_uid;
-      }
-      return &gcstack_kernel_map[m_sid];
-  }
-  GCSTACK_SHADER_CORE* get_kernel_level_gcstack() { return &gcstack_kernel_level; }
+  GCSTACK_SHADER_CORE_KERNEL* add_shader_core(shader_core_ctx *core) {
+    if (gcstack_kernel_map.find(core) == gcstack_kernel_map.end()) {
+      gcstack_kernel_map[core] = GCSTACK_SHADER_CORE_KERNEL{};
+    }
+    return &gcstack_kernel_map[core];
+  };
+  GCSTACK_SHADER_CORE_KERNEL* get_kernel_level_gcstack() { return &gcstack_kernel_level; }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
-  GCSTACK_SHADER_CORE gcstack_kernel_current_cycle = GCSTACK_SHADER_CORE{};
+  // GCSTACK_SHADER_CORE_KERNEL gcstack_kernel_current_cycle = GCSTACK_SHADER_CORE_KERNEL{};
   void gc_kernel_cycle();
   void gc_reset_kernel_cycle_counter();
 };
@@ -1298,6 +1299,8 @@ class warp_inst_t : public inst_t {
   // Jin: cdp support
  public:
   int m_is_cdp;
+
+  kernel_info_t *m_kernel;
 };
 
 void move_warp(warp_inst_t *&dst, warp_inst_t *&src);
