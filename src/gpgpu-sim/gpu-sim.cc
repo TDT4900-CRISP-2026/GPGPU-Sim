@@ -1677,7 +1677,6 @@ void kernel_info_t::gc_kernel_cycle() {
     gcstack_kernel_map[shader_core] = GCSTACK_SHADER_CORE_KERNEL{};
   }
 
-
   gcstack_kernel_level.tot += current.tot;
   gcstack_kernel_level.base += current.base;
   gcstack_kernel_level.idle += current.idle;
@@ -1698,7 +1697,7 @@ void kernel_info_t::gc_kernel_cycle() {
 
 
 
-void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const char *prefix) {
+void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const char *prefix, double diff) {
   printf("-----------------------------------------------\n\n");
   printf("%s_base = %12.4f\n",       prefix, (float) gcstack->base);
   printf("%s_idle = %12.4f\n",       prefix, (float) gcstack->idle);
@@ -1714,11 +1713,7 @@ void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const
   printf("%s_launch_latency = %12.4f\n", prefix, (float) gcstack->launch_latency);
   printf("%s_tot = %12.6f\n",        prefix, (float) gcstack->tot);
 
-  float diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished
-    - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
-    - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
-
-  printf("%s_diff = %12.6f\n\n\n",           prefix, diff);
+  printf("%s_diff = %12.6f\n\n\n",           prefix, (float) diff);
   printf("%s_tot_struct_ISSUE = %12.4f\n",   prefix, gcstack->issue_tot_struct);
   printf("%s_tot_struct_EXECUTE = %12.4f\n", prefix, gcstack->execute_tot_struct);
   printf("\n-----------------------------------------------");
@@ -1733,18 +1728,31 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
   printf("\n\n\n========= GCStack CPI Stack Metrics =========\n\n\n");
 
   for (auto it = map->begin(); it != map->end(); ++it) {
+    GCSTACK_SHADER_CORE_KERNEL *gcstack = &it->second;
+    double diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished - gcstack->launch_latency
+      - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
+      - gcstack->mem_data - gcstack->com_data - gcstack->issue_tot_struct;
+
+    // Todo: Erstatt når struct-hazards funker igjen!  - gcstack->mem_struct - gcstack->com_struct;
     printf("\n\nSHADER_CORE__ID%d\n", it->first->get_sid());
-    gcstack_print_contents(&it->second, "gcstack");
+    gcstack_print_contents(gcstack, "gcstack", diff);
   }
 
   printf("\n\nKERNEL-LEVEL\n");
-  gcstack_print_contents(k->get_kernel_level_gcstack(), "gcstack_kernel");
+  GCSTACK_SHADER_CORE_KERNEL *gcstack = k->get_kernel_level_gcstack();
+  double diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished
+    - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
+    - gcstack->mem_data - gcstack->com_data - gcstack->issue_tot_struct;
+
+  // Todo: Erstatt når struct-hazards funker igjen!  - gcstack->mem_struct - gcstack->com_struct;
+  gcstack_print_contents(gcstack, "gcstack_kernel", diff);
 
   unsigned long long kernel_cycle = k->end_cycle - k->start_cycle;
 
   double cycle_diff = k->get_kernel_level_gcstack()->tot - kernel_cycle;
+  double cycle_diff_percentage = 1 - cycle_diff / kernel_cycle;
 
-  printf("\n\ngcstack_cycle_diff = %12.4f", std::abs(cycle_diff));
+  printf("\n\ngcstack_cycle_diff = %12.4f (%3.2f %%)", std::abs(cycle_diff), std::abs(cycle_diff_percentage));
 
   printf("\n\n\n=============================================\n\n\n");
 

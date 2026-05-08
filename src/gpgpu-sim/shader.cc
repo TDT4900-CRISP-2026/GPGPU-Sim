@@ -1635,7 +1635,7 @@ void scheduler_unit::cycle() {
       long null_kernels = 0;
       for (const auto &entry : vec) {
         if (entry.event != GCSTACK_EVENT::NO_STRUCTURAL_HAZARD) {
-          null_kernels;
+          null_kernels++;
         }
         m_stats->cycles_where_m_kernel_is_null += null_kernels/vec.size();
       }
