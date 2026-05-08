@@ -375,7 +375,6 @@ class kernel_info_t {
   unsigned long long start_cycle;
   unsigned long long end_cycle;
   unsigned m_launch_latency;
-  // Todo: Legg på en active-cycles her slik at vi kan telle antall sykler som kernelen faktisk ble jobbet med
 
   mutable bool cache_config_set;
 
@@ -398,9 +397,9 @@ class kernel_info_t {
   };
   GCSTACK_SHADER_CORE_KERNEL* get_kernel_level_gcstack() { return &gcstack_kernel_level; }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
+  GCSTACK_GLOBAL_KERNEL* get_gcstack_shader_core_history() { return &gcstack_shader_core_history; }
   // GCSTACK_SHADER_CORE_KERNEL gcstack_kernel_current_cycle = GCSTACK_SHADER_CORE_KERNEL{};
   void gc_kernel_cycle();
-  void gc_reset_kernel_cycle_counter();
 };
 
 class core_config {

@@ -2166,8 +2166,8 @@ class shader_core_ctx : public core_t {
   }
 
  public:
-  GCSTACK_ISSUE gcstack_issue;
-  GCSTACK_EXECUTE gcstack_execute;
+  GCSTACK_STALL_EVENT_VECTOR gcstack_issue;
+  GCSTACK_STALL_EVENT_VECTOR gcstack_execute;
   std::size_t n_schedulers;
 
  public:

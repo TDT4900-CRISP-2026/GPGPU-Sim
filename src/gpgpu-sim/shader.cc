@@ -1227,8 +1227,6 @@ void shader_core_ctx::issue() {
   if (!n_schedulers) n_schedulers = schedulers.size();
   if (m_stats->n_warp_slots == 0) m_stats->n_warp_slots = (std::size_t)(m_config->max_warps_per_shader / m_stats->n_schedulers);
 
-  GCSTACK_ISSUE gcstack_issue = GCSTACK_ISSUE{};
-
   for (unsigned i = 0; i < n_schedulers; i++) {
     j = (Issue_Prio + i) % n_schedulers;
     schedulers[j]->cycle();
@@ -1256,8 +1254,8 @@ void scheduler_unit::cycle() {
   unsigned n_warps_in_shader_core = 0;
   unsigned n_ins_in_shader_core = 0;
 
-  GCSTACK_ISSUE *gcstack_issue = &(m_shader->gcstack_issue);
-
+  GCSTACK_STALL_EVENT_VECTOR *gcstack_issue = &(m_shader->gcstack_issue);
+  *gcstack_issue = GCSTACK_STALL_EVENT_VECTOR();
 
   order_warps();
 
@@ -1272,7 +1270,7 @@ void scheduler_unit::cycle() {
     // Don't consider warps that doesn't exist
     if ((*iter) == NULL) {
       entry.event = GCSTACK_EVENT::IDLE_WARP;
-      gcstack_issue->stall_events.push_back(entry);
+      gcstack_issue->push_back(entry);
       continue;
     }
 
@@ -1281,7 +1279,7 @@ void scheduler_unit::cycle() {
     // Don't consider warps that are not yet valid
     if ((*iter)->done_exit()) {
       entry.event = GCSTACK_EVENT::FINISHED_EXECUTION;  // Warp has not been re-initialized yet.
-      gcstack_issue->stall_events.push_back(entry);
+      gcstack_issue->push_back(entry);
       continue;
     }
 
@@ -1576,7 +1574,7 @@ void scheduler_unit::cycle() {
       checked++;
     }
 
-    gcstack_issue->stall_events.push_back(entry);
+    gcstack_issue->push_back(entry);
 
     if (issued) {
       // This might be a bit inefficient, but we need to maintain
@@ -1616,12 +1614,12 @@ void scheduler_unit::cycle() {
 
   std::map<kernel_info_t*, GCSTACK_STALL_EVENT_VECTOR> kernels;
 
-  for (const auto &item : gcstack_issue->stall_events) {
+  for (GCSTACK_EVENT_ENTRY &item : m_shader->gcstack_issue) {
     auto it = kernels.find(item.kernel);
     if (it == kernels.end()) kernels[item.kernel] = GCSTACK_STALL_EVENT_VECTOR();
     kernels[item.kernel].push_back(item);
   }
-  for (GCSTACK_EVENT_ENTRY &entry : m_shader->gcstack_execute.stall_events) {
+  for (GCSTACK_EVENT_ENTRY &entry : m_shader->gcstack_execute) {
     auto it = kernels.find(entry.kernel);
     if (it == kernels.end()) kernels[entry.kernel] = GCSTACK_STALL_EVENT_VECTOR();
     kernels[entry.kernel].push_back(entry);
@@ -1633,7 +1631,16 @@ void scheduler_unit::cycle() {
     kernel_info_t *kernel = it->first;
     GCSTACK_STALL_EVENT_VECTOR vec = it->second;
 
-    if (!kernel) continue;
+    if (!kernel) {
+      long null_kernels = 0;
+      for (const auto &entry : vec) {
+        if (entry.event != GCSTACK_EVENT::NO_STRUCTURAL_HAZARD) {
+          null_kernels;
+        }
+        m_stats->cycles_where_m_kernel_is_null += null_kernels/vec.size();
+      }
+      continue;
+    }
 
     //kernel_info_t *kernel = k;
     GCSTACK_SHADER_CORE_KERNEL *gcstack = kernel->add_shader_core(m_shader);
@@ -1666,7 +1673,7 @@ void scheduler_unit::cycle() {
         unsigned tmp = gc.base;
         gc = GCSTACK_LOCAL{};
         gc.base = tmp;
-        gc.tot = tmp;
+        gc.tot = n_warps_from_kernel;  // Use full warp count so issuing_warps normalizes to 1/n_schedulers
         break;
       }
     }
@@ -1681,8 +1688,8 @@ void scheduler_unit::cycle() {
     gcstack->did_issue_something = issued_inst;
     gcstack->n_warp_slots = m_shader->m_stats->n_warp_slots;
 
-    gcstack->tot  += gc.tot / n_schedulers;
-    gcstack->base += gc.base / n_schedulers;
+    gcstack->tot  += (double)gc.tot / issuing_warps;  // Normalize like all other stall counts
+    gcstack->base += (double)gc.base / n_schedulers;  // base: 1 warp issued = 1/n_schedulers per call
 
     gcstack->idle += gc.idle / issuing_warps;
     gcstack->sync += gc.sync / issuing_warps;
@@ -1695,156 +1702,23 @@ void scheduler_unit::cycle() {
 
     gcstack->issue_tot_struct += gc.tot_struct / issuing_warps;
 
-    long mem_struct = (gc.issue_tot_struct / issuing_warps) * gc.mem_struct / (gc.mem_struct + gc.com_struct);
-    long com_struct = (gc.issue_tot_struct / issuing_warps) * gc.com_struct / (gc.mem_struct + gc.com_struct);
+    long mem_struct = 0;
+    long com_struct = 0;
+    if (gc.mem_struct + gc.com_struct > 0) {
+      double struct_scale = gc.tot_struct / issuing_warps;
+      mem_struct = (long)(struct_scale * gc.mem_struct / (gc.mem_struct + gc.com_struct));
+      com_struct = (long)(struct_scale * gc.com_struct / (gc.mem_struct + gc.com_struct));
+    }
 
-    gcstack->mem_struct = mem_struct;
-    gcstack->com_struct = com_struct;
+    gcstack->mem_struct += mem_struct;
+    gcstack->com_struct += com_struct;
 
+    //gcstack->execute_tot_struct += m_shader->gcstack_execute.size() / issuing_warps;
     gcstack->execute_tot_struct += mem_struct + com_struct;
   }
 
 }
-//   #ifdef OLD_VERSION
 
-// // ISSUE
-
-//   if (!m_kernel || !m_shader->gcstack) return;
-
-//   GCSTACK_SHADER_CORE_KERNEL *gcstack = m_shader->gcstack;
-//   gcstack->tot++;
-//   m_kernel->gcstack_kernel_current_cycle.tot++;
-
-//   if (issued_inst) {
-//     gcstack->base++;
-//     m_kernel->gcstack_kernel_current_cycle.base++;
-//   } else {
-//     std::vector<GCSTACK_EVENT_ENTRY>::const_iterator event_entry;
-
-//     for (event_entry = gcstack_issue->stall_events.begin(); event_entry != gcstack_issue->stall_events.end(); event_entry++) {
-//       switch (event_entry->event) {
-//         case GCSTACK_EVENT::IDLE_WARP:
-//           gcstack_issue->idle++;
-//           break;
-//         case GCSTACK_EVENT::FINISHED_EXECUTION:
-//           gcstack_issue->finished++;
-//           break;
-//         case GCSTACK_EVENT::EMPTY_IBUFFER:
-//           gcstack_issue->empty_ibuf++;
-//           break;
-//         case GCSTACK_EVENT::LAST_INSTRUCTION:
-//           gcstack_issue->last_ins++;
-//           break;
-//         case GCSTACK_EVENT::SYNCHRONIZATION:
-//           gcstack_issue->sync++;
-//           break;
-//         case GCSTACK_EVENT::CONTROL_HAZARD:
-//           gcstack_issue->control++;
-//           break;
-//         case GCSTACK_EVENT::MEMORY_OPERATION:
-//           gcstack_issue->mem_data++;
-//           break;
-//         case GCSTACK_EVENT::LONG_COMPUTATION:
-//           gcstack_issue->com_data++;
-//           break;
-//         case GCSTACK_EVENT::STRUCTURAL_HAZARD:
-//           gcstack_issue->tot_struct++;
-//           break;
-//         default:
-//           break;
-//       }
-//     }
-
-//     std::size_t n_warp_slots = m_shader->m_stats->n_warp_slots;
-
-//     // if (n_warp_slots == 0) m_kernel->gcstack_debug.issue_n_warp_slots_null++;
-
-//     gcstack->idle       += (double) gcstack_issue->idle / n_warp_slots;
-//     gcstack->finished    += (double) gcstack_issue->finished / n_warp_slots;
-//     gcstack->empty_ibuf += (double) gcstack_issue->empty_ibuf / n_warp_slots;
-//     gcstack->last_ins   += (double) gcstack_issue->last_ins / n_warp_slots;
-//     gcstack->sync       += (double) gcstack_issue->sync / n_warp_slots;
-//     gcstack->control    += (double) gcstack_issue->control / n_warp_slots;
-//     gcstack->mem_data   += (double) gcstack_issue->mem_data / n_warp_slots;
-//     gcstack->com_data   += (double) gcstack_issue->com_data / n_warp_slots;
-
-
-
-//     m_kernel->gcstack_kernel_current_cycle.idle       += (double) gcstack_issue->idle / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.finished    += (double) gcstack_issue->finished / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.empty_ibuf += (double) gcstack_issue->empty_ibuf / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.last_ins   += (double) gcstack_issue->last_ins / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.sync       += (double) gcstack_issue->sync / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.control    += (double) gcstack_issue->control / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.mem_data   += (double) gcstack_issue->mem_data / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.com_data   += (double) gcstack_issue->com_data / n_warp_slots;
-
-//     // Split issue-stage structural hazards into mem/compute using execute proportions.
-//     // Do NOT accumulate gcstack_execute counts directly — execute() runs once per SM
-//     // cycle but scheduler::cycle() runs once per scheduler (4x), so direct accumulation
-//     // would overcount by the number of non-issuing schedulers.
-//     local_cycle issue_struct   = gcstack_issue->tot_struct;
-//     local_cycle execute_mem    = m_shader->gcstack_execute.mem_struct;
-//     local_cycle execute_com    = m_shader->gcstack_execute.com_struct;
-//     local_cycle execute_total  = execute_mem + execute_com;
-
-//     double struct_per_slot = (double) issue_struct / n_warp_slots;
-//     double mem_portion     = (execute_total > 0) ? (double) execute_mem / execute_total : 0.0;
-//     double com_portion     = (execute_total > 0) ? (double) execute_com / execute_total : 1.0;
-
-//     gcstack->mem_struct       += struct_per_slot * mem_portion;
-//     gcstack->com_struct       += struct_per_slot * com_portion;
-//     gcstack->issue_tot_struct += struct_per_slot;
-
-//     m_kernel->gcstack_kernel_current_cycle.mem_struct       += struct_per_slot * mem_portion;
-//     m_kernel->gcstack_kernel_current_cycle.com_struct       += struct_per_slot * com_portion;
-//     m_kernel->gcstack_kernel_current_cycle.issue_tot_struct += struct_per_slot;
-
-
-
-
-
-// // EXECUTE
-
-//     if (!this_kernel || !gcstack) return;
-
-
-//   // if (execute_did_not_stall) {
-//   //   this_kernel->gcstack_debug.execute_inst_was_issued++;
-//   // } else {
-//   //   this_kernel->gcstack_debug.execute_inst_was_not_issued++;
-//   // }
-
-//   //std::vector<GCSTACK_EVENT_ENTRY>::const_iterator event_entry;
-//   std::size_t n_warp_slots = m_stats->n_warp_slots;
-
-//   // if (n_warp_slots == 0) this_kernel->gcstack_debug.execute_n_warp_slots_null++;
-
-//   for (event_entry = gcstack_execute.stall_events.begin(); event_entry != gcstack_execute.stall_events.end(); event_entry++) {
-//     switch (*event_entry->event) {
-//       case GCSTACK_EVENT::STRUCTURAL_HAZARD_MEMORY:
-//         gcstack_execute.mem_struct++;
-//         gcstack_execute.tot_struct++;
-//         // this_kernel->gcstack_debug.execute_mem_struct++;
-//         break;
-//       case GCSTACK_EVENT::STRUCTURAL_HAZARD_COMPUTE:
-//         gcstack_execute.com_struct++;
-//         gcstack_execute.tot_struct++;
-//         // this_kernel->gcstack_debug.execute_com_struct++;
-//         break;
-//       default:
-//         break;
-//     }
-//   }
-
-//   // Accumulate execute_tot_struct here (once per SM per cycle), not in
-//   // scheduler_unit::cycle() which runs once per scheduler (4x per SM cycle).
-//   if (n_warp_slots != 0) {
-//     gcstack->execute_tot_struct += (double) gcstack_execute.tot_struct / n_warp_slots;
-//     m_kernel->gcstack_kernel_current_cycle.execute_tot_struct += (double) gcstack_execute.tot_struct / n_warp_slots;
-//   }
-
-//   #endif
 
 
 
@@ -1854,7 +1728,7 @@ void shader_core_ctx::execute() {
 
   bool execute_did_not_stall = false;
 
-  gcstack_execute = GCSTACK_EXECUTE{};
+  gcstack_execute = GCSTACK_STALL_EVENT_VECTOR();
 
   for (unsigned i = 0; i < num_result_bus; i++) {
     *(m_result_bus[i]) >>= 1;
@@ -1883,9 +1757,8 @@ void shader_core_ctx::execute() {
     if (!warp_in_pipeline) continue;
 
     GCSTACK_EVENT_ENTRY entry = GCSTACK_EVENT_ENTRY{};
-    entry.event = GCSTACK_EVENT::NO_STALL;
-    unsigned kernel_uid = (**ready_reg).get_kernel_uid();
-    entry.kernel = m_gpu->kernel_lookup(kernel_uid);
+    entry.event = GCSTACK_EVENT::NO_STRUCTURAL_HAZARD;
+    entry.kernel = m_warp[(**ready_reg).warp_id()]->get_kernel();
 
     bool fu_is_busy                 = m_fu[n]->is_busy((*ready_reg)->latency);
     bool fu_is_compatible           = m_fu[n]->can_issue(**ready_reg);
@@ -1925,7 +1798,7 @@ void shader_core_ctx::execute() {
       entry.event = (fu_is_ldst) ? STRUCTURAL_HAZARD_MEMORY : STRUCTURAL_HAZARD_COMPUTE;
     }
 
-    gcstack_execute.stall_events.push_back(entry);
+    gcstack_execute.push_back(entry);
   }
 }
 
