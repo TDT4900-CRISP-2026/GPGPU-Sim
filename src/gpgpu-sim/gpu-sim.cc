@@ -1720,7 +1720,7 @@ void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const
 }
 
 
-void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
+void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long long kernel_cycle) {
 
   kernel_info_t *k = m_uid_to_kernel_info[kernel_id];
   GCSTACK_GLOBAL_KERNEL *map = k->get_gcstack_shader_core_history();
@@ -1747,12 +1747,16 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id) {
   // Todo: Erstatt når struct-hazards funker igjen!  - gcstack->mem_struct - gcstack->com_struct;
   gcstack_print_contents(gcstack, "gcstack_kernel", diff);
 
-  unsigned long long kernel_cycle = k->end_cycle - k->start_cycle;
+  double active_kernel_cycles = (double) kernel_cycle - (double) k->m_launch_latency;
 
-  double cycle_diff = k->get_kernel_level_gcstack()->tot - kernel_cycle;
-  double cycle_diff_percentage = 1 - cycle_diff / kernel_cycle;
+  double cycle_diff = std::abs(k->get_kernel_level_gcstack()->tot - active_kernel_cycles);
+  double cycle_diff_percentage = cycle_diff / kernel_cycle;
+  double accuracy = 1.0 - cycle_diff_percentage;
 
-  printf("\n\ngcstack_cycle_diff = %12.4f (%3.2f %%)", std::abs(cycle_diff), std::abs(cycle_diff_percentage));
+  printf("\n\ngpgpu_simulated_cycles = %12.4f\n", (float) active_kernel_cycles);
+  printf("gcstack_estimated_cycles = %12.4f\n", (float) k->get_kernel_level_gcstack()->tot);
+  printf("difference = %12.4f (%3.2f %%)\n", (float) cycle_diff, (float) cycle_diff_percentage * 100);
+  printf("accuracy = %3.2f %%", (float) accuracy * 100);
 
   printf("\n\n\n=============================================\n\n\n");
 
@@ -1783,7 +1787,7 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("gpu_occupancy = %.4f%% \n", gpu_occupancy.get_occ_fraction() * 100);
   printf("gpu_tot_occupancy = %.4f%% \n", (gpu_occupancy + gpu_tot_occupancy).get_occ_fraction() * 100);
 
-  gpu_print_kernel_gcstack_stat(kernel_id);
+  gpu_print_kernel_gcstack_stat(kernel_id, kernel_cycle);
 
 
   fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);

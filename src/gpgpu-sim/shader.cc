@@ -1405,6 +1405,8 @@ void scheduler_unit::cycle() {
                 issued_inst = true;
                 warp_inst_issued = true;
                 previous_issued_inst_exec_type = exec_unit_type_t::MEM;
+              } else {
+                entry.event = GCSTACK_EVENT::STRUCTURAL_HAZARD_MEMORY;
               }
             } else {
               // This code need to be refactored
@@ -1540,10 +1542,12 @@ void scheduler_unit::cycle() {
                   warp_inst_issued = true;
                   previous_issued_inst_exec_type = exec_unit_type_t::SPECIALIZED;
                 }
+              } else {
+                entry.event = GCSTACK_EVENT::STRUCTURAL_HAZARD_COMPUTE;
               }
             }  // end of else
 
-            if (!warp_inst_issued) entry.event = GCSTACK_EVENT::STRUCTURAL_HAZARD;
+            //if (!warp_inst_issued) entry.event = GCSTACK_EVENT::STRUCTURAL_HAZARD;
 
           } else {
             entry.event = sc_mem != 0 ? GCSTACK_EVENT::MEMORY_OPERATION : GCSTACK_EVENT::LONG_COMPUTATION;
@@ -1661,8 +1665,8 @@ void scheduler_unit::cycle() {
         case GCSTACK_EVENT::CONTROL_HAZARD:            gc.control++; break;
         case GCSTACK_EVENT::MEMORY_OPERATION:          gc.mem_data++; break;
         case GCSTACK_EVENT::LONG_COMPUTATION:          gc.com_data++; break;
-        case GCSTACK_EVENT::STRUCTURAL_HAZARD_MEMORY:  gc.mem_struct++; break;
-        case GCSTACK_EVENT::STRUCTURAL_HAZARD_COMPUTE: gc.com_struct++; break;
+        case GCSTACK_EVENT::STRUCTURAL_HAZARD_MEMORY:  gc.mem_struct++; gc.tot_struct++; break;
+        case GCSTACK_EVENT::STRUCTURAL_HAZARD_COMPUTE: gc.com_struct++; gc.tot_struct++; break;
         case GCSTACK_EVENT::STRUCTURAL_HAZARD:         gc.tot_struct++; break;
         default: break;
       }
@@ -1702,19 +1706,22 @@ void scheduler_unit::cycle() {
 
     gcstack->issue_tot_struct += gc.tot_struct / issuing_warps;
 
-    long mem_struct = 0;
-    long com_struct = 0;
-    if (gc.mem_struct + gc.com_struct > 0) {
-      double struct_scale = gc.tot_struct / issuing_warps;
-      mem_struct = (long)(struct_scale * gc.mem_struct / (gc.mem_struct + gc.com_struct));
-      com_struct = (long)(struct_scale * gc.com_struct / (gc.mem_struct + gc.com_struct));
-    }
+    gcstack->mem_struct += gc.mem_struct / issuing_warps;
+    gcstack->com_struct += gc.com_struct / issuing_warps;
 
-    gcstack->mem_struct += mem_struct;
-    gcstack->com_struct += com_struct;
+    // long mem_struct = 0;
+    // long com_struct = 0;
+    // if (gc.mem_struct + gc.com_struct > 0) {
+    //   double struct_scale = gc.tot_struct / issuing_warps;
+    //   mem_struct = (long)(struct_scale * gc.mem_struct / (gc.mem_struct + gc.com_struct));
+    //   com_struct = (long)(struct_scale * gc.com_struct / (gc.mem_struct + gc.com_struct));
+    // }
+
+    // gcstack->mem_struct += mem_struct;
+    // gcstack->com_struct += com_struct;
 
     //gcstack->execute_tot_struct += m_shader->gcstack_execute.size() / issuing_warps;
-    gcstack->execute_tot_struct += mem_struct + com_struct;
+    gcstack->execute_tot_struct += (gc.mem_struct + gc.com_struct) / issuing_warps;
   }
 
 }

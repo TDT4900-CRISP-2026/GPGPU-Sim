@@ -589,7 +589,7 @@ class gpgpu_sim : public gpgpu_t {
 
   const gpgpu_sim_config &get_config() const { return m_config; }
   void gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack, const char *prefix, double diff);
-  void gpu_print_kernel_gcstack_stat(unsigned kernel_id);
+  void gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long long kernel_cycle);
   void gpu_print_stat(unsigned kernel_id);
   void update_stats_size(unsigned kernel_id);
   void dump_pipeline(int mask, int s, int m) const;
