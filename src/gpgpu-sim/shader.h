@@ -127,7 +127,7 @@ class shd_warp_t {
   }
   void init(address_type start_pc, unsigned cta_id, unsigned kernel_ctaid, unsigned wid,
             const std::bitset<MAX_WARP_SIZE> &active,
-            unsigned dynamic_warp_id, unsigned is_g) {
+            unsigned dynamic_warp_id, unsigned is_g, kernel_info_t *kernel) {
     m_cta_id = cta_id;
     m_kernelcta_id = kernel_ctaid;
     m_warp_id = wid;
@@ -143,8 +143,11 @@ class shd_warp_t {
     m_cdp_latency = 0;
     m_cdp_dummy = false;
     is_graphics = is_g;
+
+    m_kernel = kernel;
   }
 
+  kernel_info_t *get_kernel() { return m_kernel; };
 
   /**
    * @brief Checks if all threads in the warp is completed.
@@ -233,6 +236,7 @@ class shd_warp_t {
     }
   }
   const warp_inst_t *ibuffer_next_inst() { return m_ibuffer[m_next].m_inst; }
+  //void set_kernel_to_next_inst(kernel_info_t *kernel) {m_ibuffer[m_next].m_inst->m_kernel = kernel;};
   bool ibuffer_next_valid() { return m_ibuffer[m_next].m_valid; }
   void ibuffer_free() {
     m_ibuffer[m_next].m_inst = NULL;
@@ -338,6 +342,9 @@ class shd_warp_t {
   unsigned int m_cdp_latency;
   bool m_cdp_dummy;
   bool is_graphics;
+
+ private:
+  kernel_info_t *m_kernel;
 };
 
 inline unsigned hw_tid_from_wid(unsigned wid, unsigned warp_size, unsigned i) {
@@ -2145,7 +2152,6 @@ class shader_core_ctx : public core_t {
   void set_kernel(kernel_info_t *k) {
     assert(k);
     m_kernel = k;
-    gcstack = k->add_shader_core(m_sid);
     //        k->inc_running();
     printf("GPGPU-Sim uArch: Shader %d bind to kernel %u \'%s\'\n", m_sid, m_kernel->get_uid(), m_kernel->name().c_str());
   }
@@ -2157,12 +2163,12 @@ class shader_core_ctx : public core_t {
       m_running_compute = k;
     }
     m_kernel = k;
-    gcstack = k->add_shader_core(m_sid);
   }
 
  public:
-  GCSTACK_SHADER_CORE *gcstack;
-  GCSTACK_EXECUTE gcstack_execute;
+  GCSTACK_STALL_EVENT_VECTOR gcstack_issue;
+  GCSTACK_STALL_EVENT_VECTOR gcstack_execute;
+  std::size_t n_schedulers;
 
  public:
   PowerscalingCoefficients *scaling_coeffs;

@@ -248,6 +248,7 @@ class kernel_info_t {
   void dec_running() {
     assert(m_num_cores_running > 0);
     m_num_cores_running--;
+    if (m_num_cores_running == 0) gc_kernel_cycle();
   }
   bool running() const { return m_num_cores_running > 0; }
   bool done() const { return no_more_ctas_to_run() && !running(); }
@@ -384,13 +385,21 @@ class kernel_info_t {
 
  private:
   GCSTACK_GLOBAL_KERNEL gcstack_kernel_map;
+  GCSTACK_GLOBAL_KERNEL gcstack_shader_core_history;
+  GCSTACK_SHADER_CORE_KERNEL gcstack_kernel_level = GCSTACK_SHADER_CORE_KERNEL{};
 
  public:
-  GCSTACK_SHADER_CORE* add_shader_core(unsigned m_sid) {
-      gcstack_kernel_map[m_sid] = GCSTACK_SHADER_CORE{};
-      return &gcstack_kernel_map[m_sid];
-  }
+  GCSTACK_SHADER_CORE_KERNEL* add_shader_core(shader_core_ctx *core) {
+    if (gcstack_kernel_map.find(core) == gcstack_kernel_map.end()) {
+      gcstack_kernel_map[core] = GCSTACK_SHADER_CORE_KERNEL{};
+    }
+    return &gcstack_kernel_map[core];
+  };
+  GCSTACK_SHADER_CORE_KERNEL* get_kernel_level_gcstack() { return &gcstack_kernel_level; }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
+  GCSTACK_GLOBAL_KERNEL* get_gcstack_shader_core_history() { return &gcstack_shader_core_history; }
+  // GCSTACK_SHADER_CORE_KERNEL gcstack_kernel_current_cycle = GCSTACK_SHADER_CORE_KERNEL{};
+  void gc_kernel_cycle();
 };
 
 class core_config {
@@ -1289,6 +1298,8 @@ class warp_inst_t : public inst_t {
   // Jin: cdp support
  public:
   int m_is_cdp;
+
+  kernel_info_t *m_kernel;
 };
 
 void move_warp(warp_inst_t *&dst, warp_inst_t *&src);

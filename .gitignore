@@ -75,3 +75,6 @@ __pycache__/
 shortcut
 tmp/
 # notes/
+
+# Symlinks
+main.cc
