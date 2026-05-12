@@ -116,6 +116,7 @@ struct GCSTACK_LOCAL
     unsigned long mem_struct = 0;     // Cycles with no available LD/ST unit.
     unsigned long com_struct = 0;     // Cycles with no available ALU unit.
     unsigned long launch_latency = 0;
+    unsigned long no_struct = 0;
 
     unsigned long issue_tot_struct = 0;
     unsigned long execute_tot_struct = 0;

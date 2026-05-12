@@ -374,6 +374,7 @@ class kernel_info_t {
   unsigned long long launch_cycle;
   unsigned long long start_cycle;
   unsigned long long end_cycle;
+  unsigned long long actual_cycles = 0;
   unsigned m_launch_latency;
 
   mutable bool cache_config_set;
