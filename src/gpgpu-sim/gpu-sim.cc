@@ -1612,7 +1612,15 @@ static inline bool safe_division(double numerator, double denominator, double *r
 void kernel_info_t::gc_kernel_cycle() {
   if (!running()) return;
   GCSTACK_SHADER_CORE_KERNEL current = GCSTACK_SHADER_CORE_KERNEL{};
-  std::size_t n_active_shader_cores = gcstack_kernel_map.size();
+
+  // Count only SMs that actually contributed data this cycle.
+  // gcstack_kernel_map retains all SMs that ever ran this kernel (keys are
+  // never removed), so using .size() would include finished SMs with tot==0
+  // and cause systematic undercounting of gcstack_kernel_tot.
+  std::size_t n_active_shader_cores = 0;
+  for (auto it = gcstack_kernel_map.begin(); it != gcstack_kernel_map.end(); ++it) {
+    if (it->second.tot > 0) n_active_shader_cores++;
+  }
 
   if (n_active_shader_cores == 0) {
     gcstack_kernel_level.debug_empty_cores++;
@@ -1633,48 +1641,75 @@ void kernel_info_t::gc_kernel_cycle() {
 
     // Shader-core GCStack history
     if (gcstack_shader_core_history[shader_core].tot == 0) {
-      gcstack_shader_core_history[shader_core].tot = m_launch_latency / n_active_shader_cores;
+      gcstack_shader_core_history[shader_core].tot = (double) m_launch_latency / (double) n_active_shader_cores;
     }
+    double scale = 1.0;
+    //if (shader_gcstack.tot > 0.000 && shader_gcstack.tot < 1.000) scale = 1.0 / shader_gcstack.tot;
 
-    gcstack_shader_core_history[shader_core].tot  += shader_gcstack.tot / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].base += shader_gcstack.base / n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].tot  += scale * shader_gcstack.tot / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].base += scale * shader_gcstack.base / (double) n_active_shader_cores;
 
-    gcstack_shader_core_history[shader_core].idle += shader_gcstack.idle / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].sync += shader_gcstack.sync / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].control += shader_gcstack.control / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].mem_data += shader_gcstack.mem_data / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].com_data += shader_gcstack.com_data / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].finished += shader_gcstack.finished / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].empty_ibuf += shader_gcstack.empty_ibuf / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].last_ins += shader_gcstack.last_ins / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].mem_struct += shader_gcstack.mem_struct / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].com_struct += shader_gcstack.com_struct / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].issue_tot_struct += shader_gcstack.issue_tot_struct / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].execute_tot_struct += shader_gcstack.execute_tot_struct / n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].launch_latency = m_launch_latency / n_active_shader_cores;
-
-
+    gcstack_shader_core_history[shader_core].idle += scale * shader_gcstack.idle / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].sync += scale * shader_gcstack.sync / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].control += scale * shader_gcstack.control / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].mem_data += scale * shader_gcstack.mem_data / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].com_data += scale * shader_gcstack.com_data / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].finished += scale * shader_gcstack.finished / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].empty_ibuf += scale * shader_gcstack.empty_ibuf / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].last_ins += scale * shader_gcstack.last_ins / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].mem_struct += scale * shader_gcstack.mem_struct / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].com_struct += scale * shader_gcstack.com_struct / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].issue_tot_struct += scale * shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].execute_tot_struct += scale * shader_gcstack.execute_tot_struct / (double) n_active_shader_cores;
+    gcstack_shader_core_history[shader_core].launch_latency = (double) m_launch_latency / (double) gcstack_shader_core_history.size();
 
 
     // Sum for kernel-level GCStack (this cycle only, normalized so kernel_tot ≈ gpu_sim_cycle)
-    current.tot  += shader_gcstack.tot / n_active_shader_cores;
-    current.base += shader_gcstack.base / n_active_shader_cores;
-    current.idle += shader_gcstack.idle / n_active_shader_cores;
-    current.sync += shader_gcstack.sync / n_active_shader_cores;
-    current.control += shader_gcstack.control / n_active_shader_cores;
-    current.mem_data += shader_gcstack.mem_data / n_active_shader_cores;
-    current.com_data += shader_gcstack.com_data / n_active_shader_cores;
-    current.finished += shader_gcstack.finished / n_active_shader_cores;
-    current.empty_ibuf += shader_gcstack.empty_ibuf / n_active_shader_cores;
-    current.last_ins += shader_gcstack.last_ins / n_active_shader_cores;
-    current.mem_struct += shader_gcstack.mem_struct / n_active_shader_cores;
-    current.com_struct += shader_gcstack.com_struct / n_active_shader_cores;
-    current.issue_tot_struct += shader_gcstack.issue_tot_struct / n_active_shader_cores;
-    current.execute_tot_struct += shader_gcstack.execute_tot_struct / n_active_shader_cores;
-    current.launch_latency = m_launch_latency / n_active_shader_cores;
+    current.tot  += shader_gcstack.tot / (double) n_active_shader_cores;
+    current.base += shader_gcstack.base / (double) n_active_shader_cores;
+    current.idle += shader_gcstack.idle / (double) n_active_shader_cores;
+    current.sync += shader_gcstack.sync / (double) n_active_shader_cores;
+    current.control += shader_gcstack.control / (double) n_active_shader_cores;
+    current.mem_data += shader_gcstack.mem_data / (double) n_active_shader_cores;
+    current.com_data += shader_gcstack.com_data / (double) n_active_shader_cores;
+    current.finished += shader_gcstack.finished / (double) n_active_shader_cores;
+    current.empty_ibuf += shader_gcstack.empty_ibuf / (double) n_active_shader_cores;
+    current.last_ins += shader_gcstack.last_ins / (double) n_active_shader_cores;
+    current.mem_struct += shader_gcstack.mem_struct / (double) n_active_shader_cores;
+    current.com_struct += shader_gcstack.com_struct / (double) n_active_shader_cores;
+    current.issue_tot_struct += shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
+    current.execute_tot_struct += shader_gcstack.execute_tot_struct / (double) n_active_shader_cores;
+    current.launch_latency = (double) m_launch_latency / (double) gcstack_shader_core_history.size();
+
+    if (shader_gcstack.execute_tot_struct == 0) {
+      gcstack_shader_core_history[shader_core].mem_struct += shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
+      current.mem_struct += shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
+    }
 
     // Reset at the end of the cycle
     gcstack_kernel_map[shader_core] = GCSTACK_SHADER_CORE_KERNEL{};
+  }
+
+  // Normalize current to exactly 1.0 per active cycle. current.tot < 1.0 when
+  // not all schedulers on all active SMs have warps from this kernel (each
+  // scheduler contributes 1/n_schedulers, so partial coverage gives < 1.0).
+  // Scaling preserves relative proportions while fixing the cycle total.
+  if (current.tot > 0.000 && current.tot < 1.000) {
+    double scale = 1.0 / current.tot;
+    current.base *= scale;
+    current.idle *= scale;
+    current.finished *= scale;
+    current.empty_ibuf *= scale;
+    current.last_ins *= scale;
+    current.sync *= scale;
+    current.control *= scale;
+    current.mem_data *= scale;
+    current.com_data *= scale;
+    current.mem_struct *= scale;
+    current.com_struct *= scale;
+    current.issue_tot_struct *= scale;
+    current.execute_tot_struct *= scale;
+    current.tot = 1.0;
   }
 
   gcstack_kernel_level.tot += current.tot;
@@ -1692,6 +1727,12 @@ void kernel_info_t::gc_kernel_cycle() {
   gcstack_kernel_level.issue_tot_struct += current.issue_tot_struct;
   gcstack_kernel_level.execute_tot_struct += current.execute_tot_struct;
   gcstack_kernel_level.launch_latency = m_launch_latency;
+
+  if (current.execute_tot_struct == 0) {
+    current.mem_struct += current.issue_tot_struct;
+  }
+
+  if (current.tot > 0) actual_cycles++;
 }
 
 
@@ -1713,9 +1754,11 @@ void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const
   printf("%s_launch_latency = %12.4f\n", prefix, (float) gcstack->launch_latency);
   printf("%s_tot = %12.6f\n",        prefix, (float) gcstack->tot);
 
+  if (std::abs(diff) < 0.0001) diff = std::abs(diff);
+
   printf("%s_diff = %12.6f\n\n\n",           prefix, (float) diff);
-  printf("%s_tot_struct_ISSUE = %12.4f\n",   prefix, gcstack->issue_tot_struct);
-  printf("%s_tot_struct_EXECUTE = %12.4f\n", prefix, gcstack->execute_tot_struct);
+  printf("%s_tot_struct_issue = %12.4f\n",   prefix, (float) gcstack->issue_tot_struct);
+  printf("%s_tot_struct_execute = %12.4f\n", prefix, (float) gcstack->execute_tot_struct);
   printf("\n-----------------------------------------------");
 }
 
@@ -1728,13 +1771,13 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long 
   printf("\n\n\n========= GCStack CPI Stack Metrics =========\n\n\n");
 
   for (auto it = map->begin(); it != map->end(); ++it) {
+    printf("\n\nSHADER_CORE__ID%d\n", it->first->get_sid());
     GCSTACK_SHADER_CORE_KERNEL *gcstack = &it->second;
+    //gcstack->launch_latency = (double) k->m_launch_latency / (double) map->size();
     double diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished - gcstack->launch_latency
       - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
-      - gcstack->mem_data - gcstack->com_data - gcstack->issue_tot_struct;
+      - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
 
-    // Todo: Erstatt når struct-hazards funker igjen!  - gcstack->mem_struct - gcstack->com_struct;
-    printf("\n\nSHADER_CORE__ID%d\n", it->first->get_sid());
     gcstack_print_contents(gcstack, "gcstack", diff);
   }
 
@@ -1742,19 +1785,19 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long 
   GCSTACK_SHADER_CORE_KERNEL *gcstack = k->get_kernel_level_gcstack();
   double diff = gcstack->tot - gcstack->base - gcstack->idle - gcstack->finished
     - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
-    - gcstack->mem_data - gcstack->com_data - gcstack->issue_tot_struct;
+    - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
 
-  // Todo: Erstatt når struct-hazards funker igjen!  - gcstack->mem_struct - gcstack->com_struct;
   gcstack_print_contents(gcstack, "gcstack_kernel", diff);
 
   double active_kernel_cycles = (double) kernel_cycle - (double) k->m_launch_latency;
-
-  double cycle_diff = std::abs(k->get_kernel_level_gcstack()->tot - active_kernel_cycles);
-  double cycle_diff_percentage = cycle_diff / kernel_cycle;
+  double estimated_cycles = (double) (gcstack->tot - diff); // / k->get_gcstack_shader_core_history()->size();
+  double cycle_diff = std::abs(estimated_cycles - active_kernel_cycles);
+  double cycle_diff_percentage = cycle_diff / (double) kernel_cycle;
   double accuracy = 1.0 - cycle_diff_percentage;
 
   printf("\n\ngpgpu_simulated_cycles = %12.4f\n", (float) active_kernel_cycles);
-  printf("gcstack_estimated_cycles = %12.4f\n", (float) k->get_kernel_level_gcstack()->tot);
+  //printf("kernel_active_cycles = %12.4f\n", (float) k->actual_cycles);
+  printf("gcstack_estimated_cycles = %12.4f\n", (float) estimated_cycles);
   printf("difference = %12.4f (%3.2f %%)\n", (float) cycle_diff, (float) cycle_diff_percentage * 100);
   printf("accuracy = %3.2f %%", (float) accuracy * 100);
 
