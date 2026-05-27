@@ -35,6 +35,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unordered_map>
 #include "zlib.h"
 
 #include "dram.h"
@@ -1158,6 +1159,7 @@ gpgpu_sim::gpgpu_sim(const gpgpu_sim_config &config, gpgpu_context *ctx)
   gpu_deadlock = false;
   gpu_sim_insn_per_kernel.resize(m_config.max_concurrent_kernel, 0);
   partiton_replys_in_parallel_per_kernel.resize(m_config.max_concurrent_kernel, 0);
+  dram_partiton_replys_in_parallel_per_kernel.resize(m_config.max_concurrent_kernel, 0);
 
   gpu_stall_dramfull = 0;
   gpu_stall_icnt2sh = 0;
@@ -1169,23 +1171,20 @@ gpgpu_sim::gpgpu_sim(const gpgpu_sim_config &config, gpgpu_context *ctx)
   gpu_tot_sim_cycle_parition_util = 0;
   partiton_replys_in_parallel = 0;
   partiton_replys_in_parallel_total = 0;
+  dram_partiton_replys_in_parallel = 0;
+  dram_partiton_replys_in_parallel_total = 0;
 
   l2_gr_access = 0;
   l2_cp_access = 0;
 
-  m_memory_partition_unit =
-      new memory_partition_unit *[m_memory_config->m_n_mem];
-  m_memory_sub_partition =
-      new memory_sub_partition *[m_memory_config->m_n_mem_sub_partition];
+  m_memory_partition_unit = new memory_partition_unit *[m_memory_config->m_n_mem];
+  m_memory_sub_partition = new memory_sub_partition *[m_memory_config->m_n_mem_sub_partition];
   for (unsigned i = 0; i < m_memory_config->m_n_mem; i++) {
-    m_memory_partition_unit[i] =
-        new memory_partition_unit(i, m_memory_config, m_memory_stats, this);
-    for (unsigned p = 0;
-         p < m_memory_config->m_n_sub_partition_per_memory_channel; p++) {
-      unsigned submpid =
-          i * m_memory_config->m_n_sub_partition_per_memory_channel + p;
-      m_memory_sub_partition[submpid] =
-          m_memory_partition_unit[i]->get_sub_partition(p);
+    m_memory_partition_unit[i] = new memory_partition_unit(i, m_memory_config, m_memory_stats, this);
+    for (unsigned p = 0; p < m_memory_config->m_n_sub_partition_per_memory_channel; p++) {
+      unsigned submpid = i * m_memory_config->m_n_sub_partition_per_memory_channel + p;
+      m_memory_sub_partition[submpid] = m_memory_partition_unit[i]->get_sub_partition(p);
+      m_memory_sub_partition[submpid]->set_parent_id(i);
     }
   }
 
@@ -1345,6 +1344,7 @@ void gpgpu_sim::init() {
   gpu_completed_cta = 0;
   partiton_reqs_in_parallel = 0;
   partiton_replys_in_parallel = 0;
+  dram_partiton_replys_in_parallel = 0;
   partiton_reqs_in_parallel_util = 0;
   gpu_sim_cycle_parition_util = 0;
   l2_utility_ratio = -1;
@@ -1394,6 +1394,7 @@ void gpgpu_sim::update_stats() {
   gpu_tot_issued_cta += m_total_cta_launched;
   partiton_reqs_in_parallel_total += partiton_reqs_in_parallel;
   partiton_replys_in_parallel_total += partiton_replys_in_parallel;
+  dram_partiton_replys_in_parallel_total += dram_partiton_replys_in_parallel;
   partiton_reqs_in_parallel_util_total += partiton_reqs_in_parallel_util;
   gpu_tot_sim_cycle_parition_util += gpu_sim_cycle_parition_util;
   gpu_tot_occupancy += gpu_occupancy;
@@ -1401,6 +1402,7 @@ void gpgpu_sim::update_stats() {
   gpu_sim_cycle = 0;
   partiton_reqs_in_parallel = 0;
   partiton_replys_in_parallel = 0;
+  dram_partiton_replys_in_parallel = 0;
   partiton_reqs_in_parallel_util = 0;
   gpu_sim_cycle_parition_util = 0;
   gpu_sim_insn = 0;
@@ -1802,9 +1804,168 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long 
   printf("accuracy = %3.2f %%", (float) accuracy * 100);
 
   printf("\n\n\n=============================================\n\n\n");
-
-
 }
+
+static inline double calculate_bandwidth(unsigned long long replys, unsigned long long kernel_cycle, double icnt_period) {
+  double numerator = (double) replys * 32.0;
+  double denominator = (double) kernel_cycle * icnt_period;
+
+  if (denominator == 0) return 0;
+
+  return numerator / denominator;
+}
+
+
+
+void gpgpu_sim::print_detailed_bandwidth_partition(unsigned m_id, unsigned long long resp, unsigned long long reqs, unsigned long long kernel_cycle) {
+  double dram_bw = calculate_bandwidth(resp, kernel_cycle, m_config.icnt_period);
+  double l2_bw = calculate_bandwidth(resp, kernel_cycle, m_config.icnt_period);
+  double resp_parallelism = (double) resp / kernel_cycle;
+  double reqs_parallelism = (double) reqs / kernel_cycle;
+
+  printf("\nMemory_Partition_%d\n", m_id);
+  printf("-----------------------------------------------\n\n");
+  printf("DRAM_bandwidth_mem_partition = %12.4f GB/Sec\n", (float) dram_bw / 1000000000);
+  printf("L2_bandwidth_mem_partition = %12.4f GB/Sec\n", (float) l2_bw / 1000000000);
+  printf("total_responses_mem_partition = %12.4f (DRAM)\n", (float) resp);
+  printf("response_parallism_mem_partition = %12.4f (DRAM)\n", (float) resp_parallelism);
+  printf("total_requests_mem_partition = %12.4f (DRAM + L2)\n", (float) reqs);
+  printf("request_parallism_mem_partition = %12.4f (DRAM + L2)\n", (float) reqs_parallelism);
+  printf("n_kernel_cycle = %lld\n", kernel_cycle);
+}
+
+
+
+void gpgpu_sim::print_detailed_bandwidth(kernel_info_t *k) {
+  printf("\n\n\n========= Memory Partition Activity =========\n\n\n");
+
+  memory_sub_partition_activity *sub_resp = k->get_sub_partition_responses();
+  memory_sub_partition_activity *sub_reqs = k->get_sub_partition_requests();
+
+  memory_partition_unit_activity tot_resp = count_activity_for_memory_partition_units(sub_resp);
+  memory_partition_unit_activity tot_reqs = count_activity_for_memory_partition_units(sub_reqs);
+
+  unsigned long long kernel_cycle = k->end_cycle - k->start_cycle + k->m_launch_latency;
+  if (kernel_cycle == 0) {
+    printf("ERROR: kernel_cycle = 0 for kernel %lld %s\n", k->get_uid(), k->get_name());
+    printf("\t + k_start_cycle:%lld\n", k->start_cycle);
+    printf("\t - k_end_cycle:%lld\n", k->end_cycle);
+    printf("\t + k_launch_latency:%lld\n", k->m_launch_latency);
+    printf("\t = k_kernel_cycle:%lld\n", kernel_cycle);
+    printf("\n\n\n=============================================\n\n\n");
+    return;
+  }
+
+  std::unordered_map<unsigned, std::vector<unsigned>> partition_sub_table;
+
+  for (unsigned sub_partition_id = 0; sub_partition_id < m_memory_config->m_n_mem_sub_partition; sub_partition_id++) {
+    unsigned partition_id = m_memory_sub_partition[sub_partition_id]->get_parent_id();
+    partition_sub_table[partition_id].push_back(sub_partition_id);
+  }
+
+  unsigned long sum_resp = 0;
+  unsigned long sum_reqs = 0;
+  double sum_dram_bw = 0;
+  double sum_l2_bw = 0;
+  double sum_resp_parallelism = 0;
+  double sum_reqs_parallelism = 0;
+
+  for (auto it = partition_sub_table.begin(); it != partition_sub_table.end(); ++it) {
+    unsigned partition_id = it->first;
+    memory_partition_unit *partition_unit = m_memory_partition_unit[partition_id];
+    std::vector<unsigned> sub_partitions = it->second;
+
+    unsigned long long resp = 0;
+    unsigned long long reqs = 0;
+
+    if (tot_resp.find(partition_id) != tot_resp.end()) resp = tot_resp[partition_id];
+    if (tot_reqs.find(partition_id) != tot_reqs.end()) reqs = tot_reqs[partition_id];
+
+    double l2_bw = calculate_bandwidth(resp, kernel_cycle, m_config.icnt_period) / 1000000000;
+    double resp_parallelism = (double) resp / kernel_cycle;
+    double reqs_parallelism = (double) reqs / kernel_cycle;
+
+
+
+    print_detailed_bandwidth_partition(partition_id, resp, reqs, kernel_cycle);
+
+    for (unsigned i = 0; i < sub_partitions.size(); i++) {
+
+      unsigned sub_partition_id = sub_partitions[i];
+      unsigned local_sub_partition_id = partition_unit->global_sub_partition_id_to_local_id(sub_partition_id);
+
+      unsigned long s_resp = 0;
+      unsigned long s_reqs = 0;
+
+      if (sub_resp->count(sub_partition_id) != 0) s_resp = sub_resp->at(sub_partition_id);
+      if (sub_reqs->count(sub_partition_id) != 0) s_reqs = sub_reqs->at(sub_partition_id);
+
+      double sub_dram_bw = calculate_bandwidth(s_resp, kernel_cycle, m_config.icnt_period);
+      double sub_l2_bw = calculate_bandwidth(s_reqs, kernel_cycle, m_config.icnt_period);
+
+      double resp_parallelism = (double) s_resp / kernel_cycle;
+      double reqs_parallelism = (double) s_reqs / kernel_cycle;
+
+      printf("\n\tSub_Partition_%d\n", local_sub_partition_id);
+      printf("\t-----------------------------------------------\n\n");
+      printf("\tglobal_sub_partition_id = %lld\n", sub_partition_id);
+      printf("\tDRAM_bandwidth_sub_partition = %12.4f GB/Sec\n", (float) sub_dram_bw / 1000000000);
+      printf("\tL2_bandwidth_sub_partition = %12.4f GB/Sec\n", (float) sub_l2_bw / 1000000000);
+      printf("\ttotal_responses_sub_partition = %12.4f (DRAM)\n", (float) s_resp);
+      printf("\tresponse_parallism_sub_partition = %12.4f (DRAM)\n", (float) resp_parallelism);
+      printf("\ttotal_requests_sub_partition = %12.4f (DRAM + L2)\n", (float) s_reqs);
+      printf("\trequest_parallism_sub_partition = %12.4f (DRAM + L2)\n", (float) reqs_parallelism);
+      printf("\n\t-----------------------------------------------\n\n");
+
+      sum_resp += s_resp;
+      sum_reqs += s_reqs;
+      sum_dram_bw += sub_dram_bw;
+      sum_l2_bw += sub_l2_bw;
+      sum_resp_parallelism += resp_parallelism;
+      sum_reqs_parallelism += reqs_parallelism;
+    }
+  }
+  double l2_dram_bw = calculate_bandwidth(sum_reqs, kernel_cycle, m_config.icnt_period);
+  printf("\nTotal kernel results\n");
+  printf("-----------------------------------------------\n\n");
+  printf("\tDRAM_bandwidth = %12.4f GB/Sec\n", (float) sum_dram_bw / 1000000000);
+  printf("\tL2_bandwidth = %12.4f GB/Sec\n", (float) l2_dram_bw / 1000000000);
+  printf("\ttotal_responses = %12.4f (DRAM)\n", (float) sum_resp);
+  printf("\tresponse_parallism = %12.4f (DRAM)\n", (float) sum_resp_parallelism);
+  printf("\ttotal_requests = %12.4f (DRAM + L2)\n", (float) sum_reqs);
+  printf("\trequest_parallism = %12.4f (DRAM + L2)\n", (float) sum_reqs_parallelism);
+  printf("\n\t-----------------------------------------------\n\n");
+
+  printf("\n\n\n=============================================\n\n\n");
+}
+
+memory_partition_unit_activity gpgpu_sim::count_activity_for_memory_partition_units(memory_sub_partition_activity* activity) {
+  memory_partition_unit_activity tot_activity;
+
+  for (auto it = activity->begin(); it != activity->end(); ++it) {
+    unsigned sub_partition_id = it->first;
+    unsigned long sub_partition_resp = it->second;
+
+    if (sub_partition_id >= m_memory_config->m_n_mem_sub_partition) continue;
+
+    unsigned mem_partition_id = m_memory_sub_partition[sub_partition_id]->get_parent_id();
+
+    if (tot_activity.find(mem_partition_id) == tot_activity.end()) {
+      tot_activity[mem_partition_id] = 0;
+    }
+
+    tot_activity[mem_partition_id] += sub_partition_resp;
+  }
+  return tot_activity;
+}
+
+unsigned long long gpgpu_sim::count_total_activity(memory_partition_unit_activity *activity) {
+  unsigned long long tot = 0;
+  for (auto it = activity->begin(); it != activity->end(); ++it) {
+    tot += it->second;
+  }
+  return tot;
+};
 
 
 void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
@@ -1831,7 +1992,7 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("gpu_tot_occupancy = %.4f%% \n", (gpu_occupancy + gpu_tot_occupancy).get_occ_fraction() * 100);
 
   gpu_print_kernel_gcstack_stat(kernel_id, kernel_cycle);
-
+  print_detailed_bandwidth(k);
 
   fprintf(statfout, "max_total_param_size = %llu\n", gpgpu_ctx->device_runtime->g_max_total_param_size);
 
@@ -1860,6 +2021,12 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   // printf("partiton_replys_in_parallel = %lld\n",
   // partiton_replys_in_parallel); printf("partiton_replys_in_parallel_total =
   // %lld\n", partiton_replys_in_parallel_total );
+
+  double dram_bw = calculate_bandwidth(dram_partiton_replys_in_parallel_per_kernel[kernel_id], kernel_cycle, m_config.icnt_period);
+  double dram_bw_total = calculate_bandwidth(dram_partiton_replys_in_parallel + dram_partiton_replys_in_parallel_total, gpu_tot_sim_cycle + gpu_sim_cycle, m_config.icnt_period);
+  printf("DRAM_BW  = %12.4f GB/Sec\n", (float) dram_bw / 1000000000);
+  printf("DRAM_BW_total  = %12.4f GB/Sec\n", (float) dram_bw_total / 1000000000);
+
   printf("L2_BW  = %12.4f GB/Sec\n",
          ((float)(partiton_replys_in_parallel_per_kernel[kernel_id] * 32) /
           (kernel_cycle * m_config.icnt_period)) /
@@ -2054,6 +2221,10 @@ void gpgpu_sim::update_stats_size(unsigned kernel_id) {
       gpu_sim_insn_per_kernel.resize(
           gpu_sim_insn_per_kernel.size() + m_config.max_concurrent_kernel, 0);
       partiton_replys_in_parallel_per_kernel.resize(
+          partiton_replys_in_parallel_per_kernel.size() +
+              m_config.max_concurrent_kernel,
+          0);
+      dram_partiton_replys_in_parallel_per_kernel.resize(
           partiton_replys_in_parallel_per_kernel.size() +
               m_config.max_concurrent_kernel,
           0);
@@ -2623,6 +2794,7 @@ void gpgpu_sim::cycle() {
       m_cluster[i]->icnt_cycle();
   }
   unsigned partiton_replys_in_parallel_per_cycle = 0;
+  unsigned dram_partiton_replys_in_parallel_per_cycle = 0;
   // std::vector<unsigned> L2_breakdown;
   // L2_breakdown.resize(4, 0);
   // std::vector<unsigned> L2_breakdown_temp;
@@ -2632,17 +2804,22 @@ void gpgpu_sim::cycle() {
     for (unsigned i = 0; i < m_memory_config->m_n_mem_sub_partition; i++) {
       mem_fetch *mf = m_memory_sub_partition[i]->top();
       if (mf) {
-        unsigned response_size =
-            mf->get_is_write() ? mf->get_ctrl_size() : mf->size();
+        unsigned kernel_uid = mf->get_kernel_uid();
+        kernel_info_t *k = m_uid_to_kernel_info[kernel_uid];
+        unsigned response_size = mf->get_is_write() ? mf->get_ctrl_size() : mf->size();
         if (::icnt_has_buffer(m_shader_config->mem2device(i), response_size)) {
           // if (!mf->get_is_write())
           mf->set_return_timestamp(gpu_sim_cycle + gpu_tot_sim_cycle);
           mf->set_status(IN_ICNT_TO_SHADER, gpu_sim_cycle + gpu_tot_sim_cycle);
-          ::icnt_push(m_shader_config->mem2device(i), mf->get_tpc(), mf,
-                      response_size);
+          ::icnt_push(m_shader_config->mem2device(i), mf->get_tpc(), mf, response_size);
           m_memory_sub_partition[i]->pop();
           partiton_replys_in_parallel_per_cycle++;
           partiton_replys_in_parallel_per_kernel[mf->get_kernel_uid()]++;
+          if (mf->accessed_dram()) {
+            dram_partiton_replys_in_parallel_per_cycle++;
+            dram_partiton_replys_in_parallel_per_kernel[mf->get_kernel_uid()]++;
+            k->increment_sub_partition_resp(m_memory_sub_partition[i]->get_id());
+          }
         } else {
           gpu_stall_icnt2sh++;
         }
@@ -2657,6 +2834,7 @@ void gpgpu_sim::cycle() {
     // }
   }
   partiton_replys_in_parallel += partiton_replys_in_parallel_per_cycle;
+  dram_partiton_replys_in_parallel += dram_partiton_replys_in_parallel_per_cycle;
 
   if (clock_mask & DRAM) {
     for (unsigned i = 0; i < m_memory_config->m_n_mem; i++) {
@@ -2693,7 +2871,11 @@ void gpgpu_sim::cycle() {
       } else {
         mem_fetch *mf = (mem_fetch *)icnt_pop(m_shader_config->mem2device(i));
         m_memory_sub_partition[i]->push(mf, gpu_sim_cycle + gpu_tot_sim_cycle);
-        if (mf) partiton_reqs_in_parallel_per_cycle++;
+        if (mf) {
+          partiton_reqs_in_parallel_per_cycle++;
+          kernel_info_t *k = m_uid_to_kernel_info[mf->get_kernel_uid()];
+          k->increment_sub_partition_reqs(m_memory_sub_partition[i]->get_id());
+        }
       }
       m_memory_sub_partition[i]->cache_cycle(gpu_sim_cycle + gpu_tot_sim_cycle);
     }

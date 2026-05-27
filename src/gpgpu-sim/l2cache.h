@@ -11,7 +11,7 @@
 // 2. Redistributions in binary form must reproduce the above copyright notice,
 //    this list of conditions and the following disclaimer in the documentation
 //    and/or other materials provided with the distribution;
-// 3. Neither the names of The University of British Columbia, Northwestern 
+// 3. Neither the names of The University of British Columbia, Northwestern
 //    University nor the names of their contributors may be used to
 //    endorse or promote products derived from this software without specific
 //    prior written permission.
@@ -222,9 +222,18 @@ class memory_sub_partition {
     m_L2cache->get_utility(utility_gr, utility_cp);
   }
 
+  void set_parent_id(unsigned partition_unit_id) {
+    m_partition_unit_id = partition_unit_id;
+  };
+
+  unsigned get_parent_id() const {
+    return m_partition_unit_id;
+  };
+
  private:
   // data
   unsigned m_id;  //< the global sub partition ID
+  unsigned m_partition_unit_id;
   const memory_config *m_config;
   class l2_cache *m_L2cache;
   class L2interface *m_L2interface;

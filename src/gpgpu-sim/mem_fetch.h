@@ -131,6 +131,10 @@ class mem_fetch {
   mem_fetch *get_original_wr_mf() { return original_wr_mf; }
   bool is_graphics() {return m_inst.is_vertex() || m_inst.is_fragment();}
 
+  void register_dram_accesss() { went_to_dram = true; }
+  bool accessed_dram() { return went_to_dram; }
+
+
  private:
   // request source information
   unsigned m_request_uid;
@@ -163,6 +167,8 @@ class mem_fetch {
                           // onto icnt to shader; only used for reads
   unsigned m_icnt_receive_time;  // set to gpu_sim_cycle + interconnect_latency
                                  // when fixed icnt latency mode is enabled
+
+  bool went_to_dram = false;
 
   // requesting instruction (put last so mem_fetch prints nicer in gdb)
   warp_inst_t m_inst;
