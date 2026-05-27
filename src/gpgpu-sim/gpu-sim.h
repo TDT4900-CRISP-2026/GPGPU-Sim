@@ -590,6 +590,8 @@ class gpgpu_sim : public gpgpu_t {
   const gpgpu_sim_config &get_config() const { return m_config; }
   void gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack, const char *prefix, double diff);
   void gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long long kernel_cycle);
+  void print_detailed_bandwidth(kernel_info_t *k) const;
+  void print_detailed_bandwidth_partition(unsigned m_id, unsigned long long resp, unsigned long long reqs, unsigned long long kernel_cycle) const;
   void gpu_print_stat(unsigned kernel_id);
   void update_stats_size(unsigned kernel_id);
   void dump_pipeline(int mask, int s, int m) const;
@@ -647,6 +649,20 @@ class gpgpu_sim : public gpgpu_t {
   void visualizer_printstat(unsigned kernel_id);
   void print_shader_cycle_distro(FILE *fout) const;
 
+  memory_partition_unit_activity count_activity_for_memory_partition_units(memory_sub_partition_activity* activity) const;
+
+  memory_partition_unit_activity count_responses_for_memory_partition_units(kernel_info_t *k) const {
+    memory_sub_partition_activity *sub_partition_responses = k->get_sub_partition_responses();
+    return count_activity_for_memory_partition_units(sub_partition_responses);
+  };
+
+  memory_partition_unit_activity count_requests_for_memory_partition_units(kernel_info_t *k) const {
+    memory_sub_partition_activity *sub_partition_requests = k->get_sub_partition_requests();
+    return count_activity_for_memory_partition_units(sub_partition_requests);
+  };
+
+  unsigned long long count_total_activity(memory_partition_unit_activity *activity) const {};
+
   void gpgpu_debug();
 
  protected:
@@ -690,6 +706,9 @@ class gpgpu_sim : public gpgpu_t {
   class power_stat_t *m_power_stats;
   class gpgpu_sim_wrapper *m_gpgpusim_wrapper;
   unsigned long long last_gpu_sim_insn;
+
+  // std::unordered_map<unsigned, unsigned long long> responses_for_memory_partition_units;
+  // std::unordered_map<unsigned, unsigned long long> requests_for_memory_partition_units;
 
   unsigned long long last_liveness_message_time;
 

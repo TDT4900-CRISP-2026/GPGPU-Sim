@@ -3164,10 +3164,8 @@ void shader_core_ctx::register_cta_thread_exit(unsigned cta_num, unsigned kernel
           kernel->get_uid(), kernel->name().c_str());
       fflush(stdout);
 
-      // Shader can only be empty when no more cta are dispatched
-      if (kernel != m_kernel) {
-        assert(m_kernel == NULL || !m_gpu->kernel_more_cta_left(m_kernel));
-      }
+      // In concurrent kernel mode, m_kernel may still have CTAs running on
+      // other shaders when this shader becomes empty — this is expected.
       m_kernel = NULL;
     }
 

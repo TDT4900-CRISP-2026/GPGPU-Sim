@@ -227,6 +227,10 @@ extern std::map<void *, void **> pinned_memory;
 extern std::map<void *, size_t> pinned_memory_size;
 
 #include "gcstack.h"
+
+typedef std::unordered_map<unsigned, unsigned long> memory_sub_partition_activity;
+typedef std::unordered_map<unsigned, unsigned long long> memory_partition_unit_activity;
+
 class kernel_info_t {
  public:
   //   kernel_info_t()
@@ -401,6 +405,39 @@ class kernel_info_t {
   GCSTACK_GLOBAL_KERNEL* get_gcstack_shader_core_history() { return &gcstack_shader_core_history; }
   // GCSTACK_SHADER_CORE_KERNEL gcstack_kernel_current_cycle = GCSTACK_SHADER_CORE_KERNEL{};
   void gc_kernel_cycle();
+
+
+  private:
+   // Key for both maps is the global id of a memory_sub_partition instance.
+   memory_sub_partition_activity sub_partition_resp_in_parallel;
+   memory_sub_partition_activity sub_partition_reqs_in_parallel;
+
+  public:
+   // Returns a map of all memory_partition_units and their total responses.
+   memory_partition_unit_activity count_resp_for_mem_partition_units(class memory_sub_partition **m_memory_sub_partition);
+   // Returns a map of all memory_partition_units and their total requests.
+   memory_partition_unit_activity count_reqs_for_mem_partition_units(class memory_sub_partition **m_memory_sub_partition);
+
+   memory_sub_partition_activity *get_sub_partition_responses() const {
+    return &sub_partition_resp_in_parallel;
+   }
+
+   memory_sub_partition_activity *get_sub_partition_requests() const {
+    return &sub_partition_reqs_in_parallel;
+   }
+
+   void increment_sub_partition_resp(unsigned global_sub_partition_id) {
+    if (sub_partition_resp_in_parallel.find(global_sub_partition_id) == sub_partition_resp_in_parallel.end()) {
+      sub_partition_resp_in_parallel[global_sub_partition_id] = 0;
+    }
+    sub_partition_resp_in_parallel[global_sub_partition_id]++;
+   };
+   void increment_sub_partition_resp(unsigned global_sub_partition_id) {
+    if (sub_partition_reqs_in_parallel.find(global_sub_partition_id) == sub_partition_reqs_in_parallel.end()) {
+      sub_partition_reqs_in_parallel[global_sub_partition_id] = 0;
+    }
+    sub_partition_reqs_in_parallel[global_sub_partition_id]++;
+   };
 };
 
 class core_config {
