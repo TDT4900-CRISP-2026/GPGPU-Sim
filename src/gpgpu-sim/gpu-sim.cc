@@ -1819,7 +1819,7 @@ static inline double calculate_bandwidth(unsigned long long replys, unsigned lon
 
 void gpgpu_sim::print_detailed_bandwidth_partition(unsigned m_id, unsigned long long resp, unsigned long long reqs, unsigned long long kernel_cycle) {
   double dram_bw = calculate_bandwidth(resp, kernel_cycle, m_config.icnt_period);
-  double l2_bw = calculate_bandwidth(resp, kernel_cycle, m_config.icnt_period);
+  double l2_bw = calculate_bandwidth(reqs, kernel_cycle, m_config.icnt_period);
   double resp_parallelism = (double) resp / kernel_cycle;
   double reqs_parallelism = (double) reqs / kernel_cycle;
 
@@ -2025,12 +2025,14 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   double dram_bw = calculate_bandwidth(dram_partiton_replys_in_parallel_per_kernel[kernel_id], kernel_cycle, m_config.icnt_period);
   double dram_bw_total = calculate_bandwidth(dram_partiton_replys_in_parallel + dram_partiton_replys_in_parallel_total, gpu_tot_sim_cycle + gpu_sim_cycle, m_config.icnt_period);
   printf("DRAM_BW  = %12.4f GB/Sec\n", (float) dram_bw / 1000000000);
-  printf("DRAM_BW_total  = %12.4f GB/Sec\n", (float) dram_bw_total / 1000000000);
 
   printf("L2_BW  = %12.4f GB/Sec\n",
          ((float)(partiton_replys_in_parallel_per_kernel[kernel_id] * 32) /
           (kernel_cycle * m_config.icnt_period)) /
              1000000000);
+
+  printf("DRAM_BW_total  = %12.4f GB/Sec\n", (float) dram_bw_total / 1000000000);
+
   printf("L2_BW_total  = %12.4f GB/Sec\n",
          ((float)((partiton_replys_in_parallel +
                    partiton_replys_in_parallel_total) *
