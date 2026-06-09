@@ -1979,6 +1979,10 @@ void gpgpu_sim::gpu_print_stat(unsigned kernel_id) {
   printf("kernel_name = %s\n", (k->get_name().substr(0, 64) + "-" + std::to_string(kernel_id)).c_str());
   printf("kernel_launch_uid = %d\n", kernel_id);
 
+  printf("kernel_start_cycle = %lld\n", k->start_cycle);
+  printf("kernel_end_cycle = %lld\n", k->end_cycle);
+  printf("kernel_launch_latency = %lld\n", k->m_launch_latency);
+
   printf("gpu_sim_cycle = %lld\n", kernel_cycle); //kernel specific
   printf("gpu_sim_insn = %lld\n", gpu_sim_insn_per_kernel[kernel_id]);  //kernel specific
   printf("gpu_ipc = %12.4f\n", (float) gpu_sim_insn_per_kernel[kernel_id] / kernel_cycle);
