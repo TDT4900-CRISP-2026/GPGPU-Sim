@@ -82,6 +82,7 @@ class gpgpu_sim_wrapper {};
 #include <string>
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
+#define MIN(a, b) (((a) < (b)) ? (a) : (b))
 
 bool g_interactive_debugger_enabled = false;
 
@@ -1611,9 +1612,11 @@ static inline bool safe_division(double numerator, double denominator, double *r
   return true;
 }
 
-void kernel_info_t::gc_kernel_cycle() {
+void kernel_info_t::gc_kernel_cycle(gpgpu_sim* m_gpu) {
+  if (!m_gpu) return;
   if (!running()) return;
   GCSTACK_SHADER_CORE_KERNEL current = GCSTACK_SHADER_CORE_KERNEL{};
+  current.launch_latency = (double) m_launch_latency;
 
   // Count only SMs that actually contributed data this cycle.
   // gcstack_kernel_map retains all SMs that ever ran this kernel (keys are
@@ -1642,8 +1645,17 @@ void kernel_info_t::gc_kernel_cycle() {
     }
 
     // Shader-core GCStack history
-    if (gcstack_shader_core_history[shader_core].tot == 0) {
-      gcstack_shader_core_history[shader_core].tot = (double) m_launch_latency / (double) n_active_shader_cores;
+    if (gcstack_shader_core_history[shader_core].tot == 0 && it->second.base > 0) {
+      unsigned long long current_cycle = m_gpu->gpu_sim_cycle + m_gpu->gpu_tot_sim_cycle;
+      //unsigned long long current_cycle = m_gpu->gpu_sim_cycle; // + m_gpu->gpu_tot_sim_cycle;
+      //unsigned long long launch_cycle = current_cycle - (unsigned long long) m_launch_latency;
+      unsigned long long launch_cycle = current_cycle - start_cycle;
+
+      //gcstack_shader_core_history[shader_core].tot = (double) m_launch_latency / (double) n_active_shader_cores;
+      gcstack_shader_core_history[shader_core].tot = (double) launch_cycle;
+      gcstack_shader_core_history[shader_core].launch_latency = (double) launch_cycle;
+      //gpu_sim_cycle + gpu_tot_sim_cycle
+
     }
     double scale = 1.0;
     //if (shader_gcstack.tot > 0.000 && shader_gcstack.tot < 1.000) scale = 1.0 / shader_gcstack.tot;
@@ -1663,7 +1675,8 @@ void kernel_info_t::gc_kernel_cycle() {
     gcstack_shader_core_history[shader_core].com_struct += scale * shader_gcstack.com_struct / (double) n_active_shader_cores;
     gcstack_shader_core_history[shader_core].issue_tot_struct += scale * shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
     gcstack_shader_core_history[shader_core].execute_tot_struct += scale * shader_gcstack.execute_tot_struct / (double) n_active_shader_cores;
-    gcstack_shader_core_history[shader_core].launch_latency = (double) m_launch_latency / (double) gcstack_shader_core_history.size();
+    //gcstack_shader_core_history[shader_core].launch_latency = (double) m_launch_latency / (double) gcstack_shader_core_history.size();
+    //gcstack_shader_core_history[shader_core].launch_latency =
 
 
     // Sum for kernel-level GCStack (this cycle only, normalized so kernel_tot ≈ gpu_sim_cycle)
@@ -1681,7 +1694,8 @@ void kernel_info_t::gc_kernel_cycle() {
     current.com_struct += shader_gcstack.com_struct / (double) n_active_shader_cores;
     current.issue_tot_struct += shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
     current.execute_tot_struct += shader_gcstack.execute_tot_struct / (double) n_active_shader_cores;
-    current.launch_latency = (double) m_launch_latency / (double) gcstack_shader_core_history.size();
+    //current.launch_latency = (double) m_launch_latency / (double) gcstack_shader_core_history.size();
+    current.launch_latency = (double) MIN(current.launch_latency, gcstack_shader_core_history[shader_core].launch_latency);
 
     if (shader_gcstack.execute_tot_struct == 0) {
       gcstack_shader_core_history[shader_core].mem_struct += shader_gcstack.issue_tot_struct / (double) n_active_shader_cores;
@@ -1728,7 +1742,8 @@ void kernel_info_t::gc_kernel_cycle() {
   gcstack_kernel_level.com_struct += current.com_struct;
   gcstack_kernel_level.issue_tot_struct += current.issue_tot_struct;
   gcstack_kernel_level.execute_tot_struct += current.execute_tot_struct;
-  gcstack_kernel_level.launch_latency = m_launch_latency;
+  //gcstack_kernel_level.launch_latency = m_launch_latency;
+  gcstack_kernel_level.launch_latency = m_launch_latency + current.launch_latency;
 
   if (current.execute_tot_struct == 0) {
     current.mem_struct += current.issue_tot_struct;
@@ -1740,7 +1755,7 @@ void kernel_info_t::gc_kernel_cycle() {
 
 
 
-void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const char *prefix, double diff) {
+void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const char *prefix, double diff, unsigned launch_latency, unsigned long long kernel_start) {
   printf("-----------------------------------------------\n\n");
   printf("%s_base = %12.4f\n",       prefix, (float) gcstack->base);
   printf("%s_idle = %12.4f\n",       prefix, (float) gcstack->idle);
@@ -1758,9 +1773,37 @@ void gpgpu_sim::gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack,const
 
   if (std::abs(diff) < 0.0001) diff = std::abs(diff);
 
+  double relative_start_cycle = (double) gcstack->launch_latency;
+  double relative_end_cycle = (double) gcstack->tot;
+  // double relative_start_cycle = (double) gcstack->launch_latency + (double) launch_latency;
+  // double relative_end_cycle = (double) gcstack->tot + (double) launch_latency;
+  // if (strcmp(prefix, "gcstack_kernel") == 0) {
+  //   relative_start_cycle -= (double) launch_latency;
+  //   relative_end_cycle -= (double) launch_latency;
+  // }
+  unsigned long long absolute_start_cycle = kernel_start + (unsigned long long) relative_start_cycle;
+  unsigned long long absolute_end_cycle = kernel_start + (unsigned long long) relative_end_cycle;
+
+  if (strcmp(prefix, "gcstack_kernel") == 0) {
+    absolute_start_cycle -= launch_latency;
+    absolute_end_cycle -= launch_latency;
+  }
+
   printf("%s_diff = %12.6f\n\n\n",           prefix, (float) diff);
   printf("%s_tot_struct_issue = %12.4f\n",   prefix, (float) gcstack->issue_tot_struct);
   printf("%s_tot_struct_execute = %12.4f\n", prefix, (float) gcstack->execute_tot_struct);
+  if (strcmp(prefix, "gcstack_kernel") == 0) {
+    double init_cycle = relative_start_cycle - (double) (2*launch_latency);
+    printf("%s_relative_init_cycle = %12.4f\n", prefix, (float) init_cycle);
+  }
+  printf("%s_relative_start_cycle = %12.4f\n", prefix, (float) relative_start_cycle);
+  printf("%s_relative_end_cycle = %12.4f\n", prefix, (float) relative_end_cycle);
+  if (strcmp(prefix, "gcstack_kernel") == 0) {
+    double init_cycle = absolute_start_cycle - (double) (2*launch_latency);
+    printf("%s_absolute_init_cycle = %12.4f\n", prefix, (float) init_cycle);
+  }
+  printf("%s_absolute_start_cycle = %lld\n", prefix, absolute_start_cycle);
+  printf("%s_absolute_end_cycle = %lld\n", prefix,  absolute_end_cycle);
   printf("\n-----------------------------------------------");
 }
 
@@ -1780,7 +1823,8 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long 
       - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
       - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
 
-    gcstack_print_contents(gcstack, "gcstack", diff);
+    gcstack_print_contents(gcstack, "gcstack", diff, k->m_launch_latency, k->start_cycle);
+    //printf("%s_absolute_start_cycle = %12.4f\n", "gcstack", (float) gcstack->launch_latency + (float) k->start_cycle + (float) m_config->m_launch_latency);
   }
 
   printf("\n\nKERNEL-LEVEL\n");
@@ -1789,7 +1833,7 @@ void gpgpu_sim::gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long 
     - gcstack->empty_ibuf - gcstack->last_ins - gcstack->sync - gcstack->control
     - gcstack->mem_data - gcstack->com_data - gcstack->mem_struct - gcstack->com_struct;
 
-  gcstack_print_contents(gcstack, "gcstack_kernel", diff);
+  gcstack_print_contents(gcstack, "gcstack_kernel", diff, k->m_launch_latency, k->start_cycle);
 
   double active_kernel_cycles = (double) kernel_cycle - (double) k->m_launch_latency;
   double estimated_cycles = (double) (gcstack->tot - diff); // / k->get_gcstack_shader_core_history()->size();
@@ -2924,7 +2968,7 @@ void gpgpu_sim::cycle() {
           gpu_occupancy.aggregate_theoretical_warp_slots);
     }
     for (k = m_running_kernels.begin(); k != m_running_kernels.end(); k++) {
-      if (*k) (*k)->gc_kernel_cycle();
+      if (*k) (*k)->gc_kernel_cycle(this);
     }
     if (m_config.g_power_simulation_enabled) {
       m_power_stats->pwr_mem_stat->core_cache_stats[CURRENT_STAT_IDX] +=
