@@ -588,7 +588,7 @@ class gpgpu_sim : public gpgpu_t {
   void decrement_kernel_latency();
 
   const gpgpu_sim_config &get_config() const { return m_config; }
-  void gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack, const char *prefix, double diff);
+  void gcstack_print_contents(GCSTACK_SHADER_CORE_KERNEL *gcstack, const char *prefix, double diff, unsigned launch_latency, unsigned long long kernel_start);
   void gpu_print_kernel_gcstack_stat(unsigned kernel_id, unsigned long long kernel_cycle);
   void print_detailed_bandwidth(kernel_info_t *k);
   void print_detailed_bandwidth_partition(unsigned m_id, unsigned long long resp, unsigned long long reqs, unsigned long long kernel_cycle);

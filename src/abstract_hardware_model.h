@@ -252,7 +252,7 @@ class kernel_info_t {
   void dec_running() {
     assert(m_num_cores_running > 0);
     m_num_cores_running--;
-    if (m_num_cores_running == 0) gc_kernel_cycle();
+    //if (m_num_cores_running == 0) gc_kernel_cycle();
   }
   bool running() const { return m_num_cores_running > 0; }
   bool done() const { return no_more_ctas_to_run() && !running(); }
@@ -403,7 +403,7 @@ class kernel_info_t {
   GCSTACK_SHADER_CORE_KERNEL* get_kernel_level_gcstack() { return &gcstack_kernel_level; }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_kernel_map() { return &gcstack_kernel_map; }
   GCSTACK_GLOBAL_KERNEL* get_gcstack_shader_core_history() { return &gcstack_shader_core_history; }
-  void gc_kernel_cycle();
+  void gc_kernel_cycle(gpgpu_sim* m_gpu);
 
 
   private:
