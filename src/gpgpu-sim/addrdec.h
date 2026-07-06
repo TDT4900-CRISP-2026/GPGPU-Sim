@@ -78,6 +78,9 @@ class linear_to_raw_address_translation {
   partition_index_function memory_partition_indexing;
   bool run_test;
 
+   //PAE  //Variabel for å bruke forskjellge matriser for PAE algoritmen.
+  unsigned int pae_bim_variant;
+
   int ADDR_CHIP_S;
   unsigned char addrdec_mklow[N_ADDRDEC];
   unsigned char addrdec_mkhigh[N_ADDRDEC];

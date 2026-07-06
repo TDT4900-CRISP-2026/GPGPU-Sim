@@ -73,6 +73,14 @@ void linear_to_raw_address_translation::addrdec_setoption(option_parser_t opp) {
       &memory_partition_indexing,
       "0 = no indexing, 1 = bitwise xoring, 2 = IPoly, 3 = custom indexing",
       "0");
+
+  //PAE  //Option parameter for å endre på forskjellege matriser i PAE
+  option_parser_register(
+      opp, "-gpgpu_pae_bim_variant", OPT_UINT32,
+      &pae_bim_variant,
+      "PAE BIM variant to use: 0 = 3 group uniform, 1 = sparse offsets, 2 = denses low bits",
+      "0"
+    );
 }
 
 new_addr_type linear_to_raw_address_translation::partition_address(
@@ -161,6 +169,70 @@ void linear_to_raw_address_translation::addrdec_tlx(new_addr_type addr,
       return;
       break;
     }
+    case PAE: {
+      unsigned sub_partition_addr_mask = m_n_sub_partition_in_channel - 1;
+      unsigned sub_partition = tlx->chip * m_n_sub_partition_in_channel +
+      (tlx->bk & sub_partition_addr_mask);
+      unsigned n_sp_bits = log2channel + log2sub_partition;
+      unsigned sp_mask = (n_sp_bits < 32) ? ((1u << n_sp_bits) - 1) : ~0u;
+      //unsigned row_xor = tlx->row ^ (tlx->row >> n_sp_bits) ^      //                   (tlx->row >> (2 * n_sp_bits));
+      //Switch case som velger kva matrise som skal bli brukt i eksperimentet      //Sjå Ole Kristian DOC for kva som er forskjell på desse matrisene.
+      unsigned row_xor;
+      switch (pae_bim_variant) {
+        case 0:
+          {
+            unsigned bank_mask    = (log2sub_partition > 0) ? ((1u << log2sub_partition) - 1) : 0u;
+            unsigned channel_mask = sp_mask & ~bank_mask;
+            unsigned bank_xor     = (tlx->row ^ (tlx->row >> n_sp_bits)) & bank_mask;
+            unsigned channel_xor  = (tlx->row ^ (tlx->row >> n_sp_bits) ^ (tlx->row >> (2 * n_sp_bits))) & channel_mask;
+            row_xor = bank_xor | channel_xor;
+          }
+          break;
+        case 1:
+          {
+            unsigned bank_mask    = (log2sub_partition > 0) ? ((1u << log2sub_partition) - 1) : 0u;
+            unsigned channel_mask = sp_mask & ~bank_mask;
+            unsigned bank_xor     = (tlx->row ^ (tlx->row >> (2 * n_sp_bits))) & bank_mask;
+            unsigned channel_xor  = (tlx->row ^ (tlx->row >> (2 * n_sp_bits)) ^ (tlx->row >> (4 * n_sp_bits))) & channel_mask;
+            row_xor = bank_xor | channel_xor;
+          }
+          break;
+        case 2:
+          {
+            unsigned bank_mask    = (log2sub_partition > 0) ? ((1u << log2sub_partition) - 1) : 0u;
+            unsigned channel_mask = sp_mask & ~bank_mask;
+            unsigned bank_xor     = (tlx->row ^ (tlx->row >> n_sp_bits)) & bank_mask;
+            unsigned channel_xor  = (tlx->row ^ (tlx->row >> n_sp_bits) ^ (tlx->row >> (3 * n_sp_bits)) ^ (tlx->row >> (5 * n_sp_bits))) & channel_mask;
+            row_xor = bank_xor | channel_xor;
+          }
+          break;
+        case 3:
+          {
+            unsigned bank_mask    = (log2sub_partition > 0) ? ((1u << log2sub_partition) - 1) : 0u;
+            unsigned channel_mask = sp_mask & ~bank_mask;
+            unsigned bank_xor     = (tlx->row ^ (tlx->row >> n_sp_bits)) & bank_mask;
+            unsigned channel_xor  = (tlx->row ^ (tlx->row >> n_sp_bits) ^ (tlx->row >> (2 * n_sp_bits))) & channel_mask;
+            row_xor = bank_xor | channel_xor;
+          }
+          break;
+        case 4:
+          {
+            unsigned bank_mask    = (log2sub_partition > 0) ? ((1u << log2sub_partition) - 1) : 0u;
+            unsigned channel_mask = sp_mask & ~bank_mask;
+            unsigned bank_xor     = (tlx->row ^ (tlx->row >> (2 * n_sp_bits))) & bank_mask;
+            unsigned channel_xor  = (tlx->row ^ (tlx->row >> n_sp_bits) ^ (tlx->row >> (2 * n_sp_bits)) ^ (tlx->row >> (3 * n_sp_bits))) & channel_mask;
+            row_xor = bank_xor | channel_xor;
+          }
+          break;
+        default:
+        {
+          row_xor = tlx->row ^ (tlx->row >> n_sp_bits) ^ (tlx->row >> (2 * n_sp_bits));
+        }
+      }
+      unsigned new_sub_partition = sub_partition ^ (row_xor & sp_mask);
+      if (gap)
+        new_sub_partition =            new_sub_partition % (m_n_channel * m_n_sub_partition_in_channel);
+      tlx->chip = new_sub_partition / m_n_sub_partition_in_channel;      tlx->sub_partition = new_sub_partition;      assert(tlx->chip < m_n_channel);      assert(tlx->sub_partition <             m_n_channel * m_n_sub_partition_in_channel);      return;    }
     case RANDOM: {
       // This is an unrealistic hashing using software hashtable
       // we generate a random set for each memory address and save the value in
